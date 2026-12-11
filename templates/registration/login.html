@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Sign In — IT Service Desk{% endblock %}
+
+{% block extra_css %}
+<style>
+    .login-box { max-width: 400px; margin: 4rem auto; }
+    .login-box h1 { font-size: 1.4rem; margin-bottom: 0.4rem; }
+    .login-box p { color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
+    .form-group { margin-bottom: 1rem; }
+    .form-group label { display: block; font-size: 0.88rem; font-weight: 600; margin-bottom: 0.35rem; }
+    .form-group input {
+        width: 100%;
+        padding: 0.55rem 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-size: 0.95rem;
+    }
+    .error-text { color: #b91c1c; font-size: 0.88rem; margin-bottom: 1rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card login-box">
+    <h1>Sign In</h1>
+    <p>Enter your service desk credentials to continue.</p>
+
+    {% if form.errors %}
+    <div class="error-text">Invalid username or password. Please try again.</div>
+    {% endif %}
+
+    <form method="post">
+        {% csrf_token %}
+        <div class="form-group">
+            <label for="id_username">Username</label>
+            <input type="text" name="username" id="id_username" autofocus required>
+        </div>
+        <div class="form-group">
+            <label for="id_password">Password</label>
+            <input type="password" name="password" id="id_password" required>
+        </div>
+        <button type="submit" class="btn" style="width:100%;">Sign In</button>
+    </form>
+</div>
+{% endblock %}

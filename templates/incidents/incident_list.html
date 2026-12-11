@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+
+{% block title %}Incidents — IT Service Desk{% endblock %}
+
+{% block extra_css %}
+<style>
+    .header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 1.25rem;
+    }
+    .filter-bar {
+        display: flex;
+        gap: 0.75rem;
+        margin-bottom: 1.25rem;
+        flex-wrap: wrap;
+        align-items: center;
+    }
+    .filter-bar select {
+        padding: 0.45rem 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: #fff;
+        font-size: 0.9rem;
+    }
+    .btn-secondary {
+        background: #e2e8f0;
+        color: var(--text);
+        padding: 0.45rem 0.9rem;
+        border-radius: 6px;
+        text-decoration: none;
+        font-size: 0.9rem;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td {
+        text-align: left;
+        padding: 0.75rem 0.9rem;
+        border-bottom: 1px solid var(--border);
+        font-size: 0.9rem;
+    }
+    th { color: var(--muted); font-weight: 600; background: #f8fafc; }
+    tr:hover td { background: #f8fafc; }
+    .ticket-link { color: var(--primary); font-weight: 600; text-decoration: none; }
+    .ticket-link:hover { text-decoration: underline; }
+    .pill {
+        display: inline-block;
+        padding: 0.18rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+    .status-NEW { background: #dbeafe; color: #1e40af; }
+    .status-TRIAGED { background: #e0e7ff; color: #3730a3; }
+    .status-IN_PROGRESS { background: #fef3c7; color: #92400e; }
+    .status-PENDING_USER { background: #fce7f3; color: #9d174d; }
+    .status-RESOLVED { background: #dcfce7; color: #166534; }
+    .status-CLOSED { background: #e2e8f0; color: #475569; }
+    .priority-LOW { background: #f1f5f9; color: #475569; }
+    .priority-MEDIUM { background: #e0f2fe; color: #0369a1; }
+    .priority-HIGH { background: #ffedd5; color: #9a3412; }
+    .priority-CRITICAL { background: #fee2e2; color: #991b1b; }
+    .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="header-row">
+    <h1>Incidents</h1>
+    <a href="{% url 'incident_create' %}" class="btn">+ New Ticket</a>
+</div>
+
+<form method="get" class="filter-bar">
+    <select name="status">
+        <option value="">All Statuses</option>
+        {% for value, label in status_choices %}
+        <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+
+    <select name="priority">
+        <option value="">All Priorities</option>
+        {% for value, label in priority_choices %}
+        <option value="{{ value }}" {% if selected_priority == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+
+    <button type="submit" class="btn">Filter</button>
+    {% if selected_status or selected_priority %}
+    <a href="{% url 'incident_list' %}" class="btn-secondary">Clear</a>
+    {% endif %}
+</form>
+
+<div class="card" style="padding: 0; overflow-x: auto;">
+    {% if incidents %}
+    <table>
+        <thead>
+            <tr>
+                <th>Ticket</th>
+                <th>Title</th>
+                <th>Status</th>
+                <th>Priority</th>
+                <th>Team</th>
+                <th>Assignee</th>
+                <th>Created</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for incident in incidents %}
+            <tr>
+                <td><span class="ticket-link">{{ incident.ticket_key }}</span></td>
+                <td>{{ incident.title }}</td>
+                <td><span class="pill status-{{ incident.status }}">{{ incident.get_status_display }}</span></td>
+                <td><span class="pill priority-{{ incident.priority }}">{{ incident.get_priority_display }}</span></td>
+                <td>{{ incident.support_team.name|default:"—" }}</td>
+                <td>{{ incident.assignee.username|default:"Unassigned" }}</td>
+                <td>{{ incident.created_at|date:"M d, Y" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="empty-state">
+        <p>No incidents found matching your filters.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
