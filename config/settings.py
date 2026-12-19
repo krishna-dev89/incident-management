@@ -176,3 +176,6 @@ ROOT_URLCONF = "config.urls"
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "incident_list"
 LOGOUT_REDIRECT_URL = "login"
+
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+SESSION_COOKIE_SAMESITE = "Lax"
