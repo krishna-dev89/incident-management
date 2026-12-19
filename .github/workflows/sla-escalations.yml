@@ -1,0 +1,85 @@
+name: SLA Escalations Cron
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview breaches and escalations without saving or emailing"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: sla-escalations-cron
+  cancel-in-progress: false
+
+jobs:
+  check-escalations:
+    name: Check SLA breaches and escalations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check required secrets
+        id: secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$DJANGO_SECRET_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping SLA escalation run because DATABASE_URL and/or DJANGO_SECRET_KEY GitHub Actions secrets are not configured yet."
+            {
+              echo "### SLA Escalation Check Skipped"
+              echo ""
+              echo "Add the following secrets in **Settings → Secrets and variables → Actions** to enable automatic checks:"
+              echo "- \`DATABASE_URL\`"
+              echo "- \`DJANGO_SECRET_KEY\`"
+              echo "- \`EMAIL_HOST\`, \`EMAIL_PORT\`, \`EMAIL_USE_TLS\`, \`EMAIL_HOST_USER\`, \`EMAIL_HOST_PASSWORD\`, \`DEFAULT_FROM_EMAIL\` (for email notifications)"
+              echo "- \`SITE_BASE_URL\` (e.g. \`https://incident-management-h2d5.onrender.com\`)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        if: steps.secrets.outputs.configured == 'true'
+        run: pip install -r requirements.txt
+
+      - name: Run check_sla_escalations
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          DJANGO_DEBUG: "false"
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_SSL_REQUIRE: "true"
+          DB_ENGINE: "postgresql"
+          SITE_BASE_URL: ${{ secrets.SITE_BASE_URL || 'https://incident-management-h2d5.onrender.com' }}
+          EMAIL_HOST: ${{ secrets.EMAIL_HOST }}
+          EMAIL_PORT: ${{ secrets.EMAIL_PORT || '587' }}
+          EMAIL_USE_TLS: ${{ secrets.EMAIL_USE_TLS || 'true' }}
+          EMAIL_HOST_USER: ${{ secrets.EMAIL_HOST_USER }}
+          EMAIL_HOST_PASSWORD: ${{ secrets.EMAIL_HOST_PASSWORD }}
+          DEFAULT_FROM_EMAIL: ${{ secrets.DEFAULT_FROM_EMAIL || 'IT Service Desk <no-reply@servicedesk.local>' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python manage.py check_sla_escalations --dry-run
+          else
+            python manage.py check_sla_escalations
+          fi
