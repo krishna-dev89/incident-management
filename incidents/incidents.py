@@ -1,11 +1,12 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from .models import AuditLog, Incident, IncidentComment, Priority, Status
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     Status.NEW: {Status.TRIAGED, Status.IN_PROGRESS, Status.CLOSED},
-    Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER},
+    Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER, Status.RESOLVED},
     Status.IN_PROGRESS: {Status.PENDING_USER, Status.RESOLVED},
     Status.PENDING_USER: {Status.IN_PROGRESS, Status.RESOLVED},
     Status.RESOLVED: {Status.CLOSED, Status.IN_PROGRESS},
@@ -74,6 +75,51 @@ def change_incident_status(
             old_value=old_status,
             new_value=new_status,
         )
+
+    return incident
+
+
+def resolve_incident(
+    incident: Incident,
+    *,
+    resolution_note: str,
+    actor=None,
+) -> Incident:
+    cleaned_note = resolution_note.strip()
+    if not cleaned_note:
+        raise ValidationError("A resolution note is required.")
+
+    if incident.status not in {Status.TRIAGED, Status.IN_PROGRESS, Status.PENDING_USER}:
+        raise ValidationError("Incident must be active before it can be resolved.")
+
+    with transaction.atomic():
+        change_incident_status(incident, Status.RESOLVED, actor=actor)
+        incident.resolution_note = cleaned_note
+        incident.resolved_at = timezone.now()
+        incident.save(update_fields=["resolution_note", "resolved_at", "updated_at"])
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="resolution",
+            old_value="",
+            new_value=cleaned_note,
+        )
+
+    return incident
+
+
+def close_incident(
+    incident: Incident,
+    *,
+    actor=None,
+) -> Incident:
+    if incident.status != Status.RESOLVED:
+        raise ValidationError("Only resolved incidents can be closed.")
+
+    with transaction.atomic():
+        change_incident_status(incident, Status.CLOSED, actor=actor)
+        incident.closed_at = timezone.now()
+        incident.save(update_fields=["closed_at", "updated_at"])
 
     return incident
 

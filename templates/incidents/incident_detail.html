@@ -38,6 +38,14 @@
         <h2 class="detail-title">{{ incident.title }}</h2>
         <p class="description">{{ incident.description }}</p>
 
+        {% if incident.resolution_note %}
+        <div class="card" style="margin:1rem 0;background:var(--surface-subtle);box-shadow:none">
+            <span class="meta-label">Resolution</span>
+            <p style="white-space:pre-wrap;margin-top:0.35rem">{{ incident.resolution_note }}</p>
+            {% if incident.resolved_at %}<small class="meta-label">Resolved {{ incident.resolved_at|date:"M d, Y H:i" }}</small>{% endif %}
+        </div>
+        {% endif %}
+
         <div class="meta-grid">
             <div><span class="meta-label">Status</span>{{ incident.get_status_display }}</div>
             <div><span class="meta-label">Priority</span>{{ incident.get_priority_display }}</div>
@@ -83,6 +91,22 @@
             </select>
             <button type="submit" class="btn">Update Status</button>
         </form>
+
+        {% if incident.status != 'CLOSED' %}
+        <form method="post" action="{% url 'incident_resolve' incident.pk %}" class="manage-form" style="margin-top:1.25rem">
+            {% csrf_token %}
+            <label for="resolution_note">Resolution note</label>
+            <textarea id="resolution_note" name="resolution_note" class="form-control" rows="4" placeholder="Explain the fix or resolution" required>{{ incident.resolution_note }}</textarea>
+            <button type="submit" class="btn">Resolve Incident</button>
+        </form>
+        {% endif %}
+
+        {% if incident.status == 'RESOLVED' %}
+        <form method="post" action="{% url 'incident_close' incident.pk %}" style="margin-top:0.75rem">
+            {% csrf_token %}
+            <button type="submit" class="btn" style="width:100%;background:#475569">Close Incident</button>
+        </form>
+        {% endif %}
 
         <form method="post" action="{% url 'incident_assign' incident.pk %}" class="manage-form" style="margin-top:1.25rem">
             {% csrf_token %}

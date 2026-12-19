@@ -116,3 +116,76 @@ class IncidentWorkflowTests(TestCase):
         incident.refresh_from_db()
         self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
         self.assertEqual(incident.status, Status.RESOLVED)
+
+    def test_agent_can_resolve_incident_with_note(self):
+        incident = Incident.objects.create(
+            title="Printer issue",
+            description="Printer is offline",
+            reporter=self.reporter,
+            status=Status.IN_PROGRESS,
+        )
+        self.client.force_login(self.agent)
+
+        response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
+            "resolution_note": "Restarted the print spooler and verified all test jobs.",
+        })
+
+        incident.refresh_from_db()
+        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
+        self.assertEqual(incident.status, Status.RESOLVED)
+        self.assertTrue(incident.resolution_note)
+        self.assertIsNotNone(incident.resolved_at)
+
+    def test_resolve_requires_resolution_note(self):
+        incident = Incident.objects.create(
+            title="Printer issue",
+            description="Printer is offline",
+            reporter=self.reporter,
+            status=Status.IN_PROGRESS,
+        )
+        self.client.force_login(self.agent)
+
+        response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
+            "resolution_note": "   ",
+        })
+
+        incident.refresh_from_db()
+        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
+        self.assertEqual(incident.status, Status.IN_PROGRESS)
+
+    def test_agent_can_close_resolved_incident(self):
+        incident = Incident.objects.create(
+            title="Printer issue",
+            description="Printer is offline",
+            reporter=self.reporter,
+            status=Status.RESOLVED,
+            resolution_note="Printer spooler restarted.",
+        )
+        self.client.force_login(self.agent)
+
+        response = self.client.post(reverse("incident_close", args=[incident.pk]))
+
+        incident.refresh_from_db()
+        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
+        self.assertEqual(incident.status, Status.CLOSED)
+        self.assertIsNotNone(incident.closed_at)
+
+    def test_end_user_cannot_resolve_or_close(self):
+        incident = Incident.objects.create(
+            title="Printer issue",
+            description="Printer is offline",
+            reporter=self.reporter,
+            status=Status.RESOLVED,
+            resolution_note="Fixed.",
+        )
+        self.client.force_login(self.reporter)
+
+        resolve_response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
+            "resolution_note": "User attempted resolution.",
+        })
+        close_response = self.client.post(reverse("incident_close", args=[incident.pk]))
+
+        incident.refresh_from_db()
+        self.assertRedirects(resolve_response, reverse("incident_detail", args=[incident.pk]))
+        self.assertRedirects(close_response, reverse("incident_detail", args=[incident.pk]))
+        self.assertEqual(incident.status, Status.RESOLVED)

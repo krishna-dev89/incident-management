@@ -6,7 +6,14 @@ from django.shortcuts import get_object_or_404, redirect, render
 
 from accounts.models import Role, SupportTeam
 from .forms import IncidentCreateForm, IncidentCommentForm
-from .incidents import add_comment, assign_incident, change_incident_status, create_incident
+from .incidents import (
+    add_comment,
+    assign_incident,
+    change_incident_status,
+    close_incident,
+    create_incident,
+    resolve_incident,
+)
 from .models import Incident, Priority, Status
 
 
@@ -109,6 +116,42 @@ def incident_status_update(request, pk):
     try:
         change_incident_status(incident, request.POST.get("status", ""), actor=request.user)
         messages.success(request, "Incident status updated.")
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+
+    return redirect("incident_detail", pk=incident.pk)
+
+
+@login_required
+def incident_resolve(request, pk):
+    incident = get_object_or_404(visible_incidents(request.user), pk=pk)
+    if not is_staff(request.user) or request.method != "POST":
+        messages.error(request, "You do not have permission to resolve this incident.")
+        return redirect("incident_detail", pk=incident.pk)
+
+    try:
+        resolve_incident(
+            incident,
+            resolution_note=request.POST.get("resolution_note", ""),
+            actor=request.user,
+        )
+        messages.success(request, "Incident resolved.")
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+
+    return redirect("incident_detail", pk=incident.pk)
+
+
+@login_required
+def incident_close(request, pk):
+    incident = get_object_or_404(visible_incidents(request.user), pk=pk)
+    if not is_staff(request.user) or request.method != "POST":
+        messages.error(request, "You do not have permission to close this incident.")
+        return redirect("incident_detail", pk=incident.pk)
+
+    try:
+        close_incident(incident, actor=request.user)
+        messages.success(request, "Incident closed.")
     except ValidationError as error:
         messages.error(request, "; ".join(error.messages))
 
