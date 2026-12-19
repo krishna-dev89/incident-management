@@ -79,7 +79,15 @@ class IncidentAdmin(AdminPermissionMixin, admin.ModelAdmin):
         "closed_at",
         "reopened_at",
         "escalated_at",
+        "sla_paused_at",
+        "sla_paused_duration",
+        # Changed through the app, which enforces the workflow rules and SLA deadlines.
+        "status",
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        return (*fields, "priority") if obj else fields
 
 
 class IncidentCommentAdmin(AdminPermissionMixin, admin.ModelAdmin):

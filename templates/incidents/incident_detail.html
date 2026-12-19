@@ -190,7 +190,7 @@
 
     <!-- Action Sidebar -->
     <aside class="sidebar-stack">
-        {% if can_manage %}
+        {% if can_manage and incident.is_open %}
         <div class="card">
             <h3 class="card-title" style="margin-bottom:0.7rem;">Workflow Status</h3>
             <form method="post" action="{% url 'incident_status_update' incident.pk %}" class="manage-form">

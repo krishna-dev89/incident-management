@@ -30,7 +30,7 @@ from .forms import (
     SignUpForm,
 )
 from .models import User
-from .tokens import account_activation_token
+from .tokens import account_activation_token, email_change_token
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,28 @@ def send_activation_email(request, user: User) -> bool:
         return True
     except Exception:
         logger.exception("Failed to send activation email to user %s", user.pk)
+        return False
+
+
+def send_email_change_confirmation(request, user: User) -> bool:
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = email_change_token.make_token(user)
+    path = reverse("confirm_email_change", kwargs={"uidb64": uid, "token": token})
+    context = {"user": user, "confirm_url": _build_absolute_url(request, path)}
+    try:
+        message = EmailMultiAlternatives(
+            subject="Confirm your new IT Service Desk email address",
+            body=render_to_string("registration/email_change_email.txt", context),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.pending_email],
+        )
+        message.attach_alternative(
+            render_to_string("registration/email_change_email.html", context), "text/html"
+        )
+        message.send(fail_silently=False)
+        return True
+    except Exception:
+        logger.exception("Failed to send email change confirmation to user %s", user.pk)
         return False
 
 
@@ -175,6 +197,29 @@ def activate_account(request, uidb64: str, token: str):
     return render(request, "registration/activation_invalid.html", status=400)
 
 
+def confirm_email_change(request, uidb64: str, token: str):
+    try:
+        user = User.objects.get(pk=force_str(urlsafe_base64_decode(uidb64)))
+    except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+        user = None
+
+    if (
+        user is None
+        or not user.is_active
+        or not user.pending_email
+        or not email_change_token.check_token(user, token)
+        or User.objects.filter(email__iexact=user.pending_email).exclude(pk=user.pk).exists()
+    ):
+        return render(request, "registration/email_change_invalid.html", status=400)
+
+    user.email = user.pending_email
+    user.pending_email = ""
+    user.email_verified = True
+    user.save(update_fields=["email", "pending_email", "email_verified"])
+    messages.success(request, "Your new email address is confirmed.")
+    return redirect("profile" if request.user.is_authenticated else "login")
+
+
 def resend_activation(request):
     if request.user.is_authenticated:
         return redirect("incident_list")
@@ -203,8 +248,20 @@ def profile(request):
     if request.method == "POST":
         form = ProfileUpdateForm(request.POST, instance=request.user)
         if form.is_valid():
-            form.save()
-            messages.success(request, "Profile updated.")
+            user = form.save()
+            if not form.email_needs_confirmation:
+                messages.success(request, "Profile updated.")
+            elif send_email_change_confirmation(request, user):
+                messages.success(
+                    request,
+                    f"Profile updated. Open the link sent to {user.pending_email} to confirm your new email.",
+                )
+            else:
+                messages.warning(
+                    request,
+                    "Profile updated, but we could not send the confirmation email. "
+                    "Your email is unchanged; please try again later.",
+                )
             return redirect("profile")
     else:
         form = ProfileUpdateForm(instance=request.user)

@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from accounts.models import Role, SupportTeam, User
 from .incidents import (
+    add_comment,
     change_incident_status,
     close_incident,
     create_incident,
@@ -30,7 +31,7 @@ from .models import (
     Service,
     Status,
 )
-from .sla import escalate_incident, evaluate_escalations, get_sla_status
+from .sla import apply_sla_policy, escalate_incident, evaluate_escalations, get_sla_status
 
 TEMP_MEDIA = tempfile.mkdtemp(prefix="sd_test_media_")
 
@@ -304,7 +305,8 @@ class IncidentEnterpriseWorkflowTests(TestCase):
         self.assertEqual(dl_resp.status_code, 200)
         self.assertEqual(dl_resp["X-Content-Type-Options"], "nosniff")
         self.assertIn("attachment", dl_resp["Content-Disposition"])
-        dl_resp.close()
+        # Read to the end rather than calling close(), which would also close the test DB connection.
+        self.assertEqual(b"".join(dl_resp.streaming_content), b"ERROR: connection timeout\n")
 
         # Reporter is forbidden from downloading internal attachment
         int_dl = self.client.get(reverse("incident_attachment_download", args=[incident.pk, int_att.pk]))
@@ -492,3 +494,159 @@ class IncidentEnterpriseWorkflowTests(TestCase):
         self.client.force_login(self.reporter)
         self.assertRedirects(self.client.get(reverse("performance_dashboard")), reverse("incident_list"))
         self.assertRedirects(self.client.get(reverse("team_workload")), reverse("incident_list"))
+
+
+class LifecycleAndSlaRegressionTests(TestCase):
+    def setUp(self):
+        self.team = SupportTeam.objects.get_or_create(name="Help Desk")[0]
+        self.reporter = User.objects.create_user("rep", "rep@example.com", "password")
+        self.agent = User.objects.create_user(
+            "agent", "agent@example.com", "password", role=Role.AGENT, support_team=self.team
+        )
+        self.start = timezone.now()
+
+    def at(self, **delta):
+        """Run the block with the clock moved forward from the start of the test."""
+        return patch("django.utils.timezone.now", return_value=self.start + timedelta(**delta))
+
+    def make(self, status=Status.IN_PROGRESS, priority=Priority.MEDIUM):
+        with self.at():
+            incident = create_incident(
+                reporter=self.reporter, title="t", description="d", priority=priority, assignee=self.agent
+            )
+            if status != Status.NEW:
+                change_incident_status(incident, Status.IN_PROGRESS, actor=self.agent)
+            if status == Status.PENDING_USER:
+                change_incident_status(incident, status, actor=self.agent)
+            if status == Status.RESOLVED:
+                resolve_incident(incident, resolution_note="Fixed", actor=self.agent)
+        return incident
+
+    def post(self, incident, action, **data):
+        self.client.force_login(self.agent)
+        self.client.post(reverse(f"incident_{action}", args=[incident.pk]), data)
+        incident.refresh_from_db()
+
+    # 1. Status endpoint must not bypass resolve / close / reopen
+
+    def test_status_endpoint_cannot_close_or_reopen(self):
+        incident = self.make(Status.RESOLVED)
+        for target in (Status.CLOSED, Status.IN_PROGRESS):
+            self.post(incident, "status_update", status=target)
+            self.assertEqual(incident.status, Status.RESOLVED)
+        page = self.client.get(reverse("incident_detail", args=[incident.pk]))
+        self.assertNotContains(page, reverse("incident_status_update", args=[incident.pk]))
+
+    def test_status_endpoint_cannot_reuse_old_note_to_resolve(self):
+        incident = self.make(Status.RESOLVED)
+        reopen_incident(incident, reason="Still broken", actor=self.agent)
+        self.post(incident, "status_update", status=Status.RESOLVED)
+        self.assertEqual(incident.status, Status.IN_PROGRESS)
+
+    # 2. Priority changes must move the deadline
+
+    def test_priority_edit_recalculates_deadlines(self):
+        incident = self.make(Status.NEW, Priority.LOW)
+        self.post(incident, "edit", title="t", description="d", priority=Priority.CRITICAL)
+        self.assertEqual(incident.response_due_at, incident.created_at + timedelta(minutes=15))
+        self.assertEqual(incident.resolution_due_at, incident.created_at + timedelta(hours=4))
+
+    def test_priority_bump_recalculates_resolution_but_not_judged_response(self):
+        incident = self.make(priority=Priority.HIGH)
+        response_due = incident.response_due_at
+        escalate_incident(incident, reason="Exec impact", actor=self.agent, bump_priority=True)
+        incident.refresh_from_db()
+        self.assertEqual(incident.priority, Priority.CRITICAL)
+        self.assertEqual(incident.resolution_due_at, incident.created_at + timedelta(hours=4))
+        self.assertEqual(incident.response_due_at, response_due)
+
+    # 3. The resolution clock pauses while waiting on the user
+
+    def test_pending_user_pauses_clock_everywhere(self):
+        incident = self.make(Status.PENDING_USER)
+        later = self.start + timedelta(days=3)
+        self.assertEqual(get_sla_status(incident, now=later)["state"], "ON_TRACK")
+        evaluate_escalations(now=later)
+        incident.refresh_from_db()
+        self.assertFalse(incident.sla_resolution_breached)
+        self.assertEqual(incident.escalation_level, 0)
+
+        Incident.objects.filter(pk=incident.pk).update(
+            created_at=self.start - timedelta(days=3),
+            sla_paused_at=self.start - timedelta(days=3),
+            resolution_due_at=self.start - timedelta(days=2),
+        )
+        self.client.force_login(self.agent)
+        page = self.client.get(reverse("incident_list"), {"sla": "breached"})
+        self.assertEqual(page.context["page_obj"].paginator.count, 0)
+        self.assertEqual(page.context["summary"]["breached_active"], 0)
+
+    def test_ticket_already_overdue_when_paused_stays_breached(self):
+        incident = self.make()
+        with self.at(days=2):
+            change_incident_status(incident, Status.PENDING_USER, actor=self.agent)
+        self.assertEqual(get_sla_status(incident, now=self.start + timedelta(days=5))["state"], "BREACHED")
+
+    def test_reporter_reply_resumes_work_and_extends_deadline(self):
+        incident = self.make(Status.PENDING_USER)
+        due = incident.resolution_due_at
+        add_comment(incident, author=self.agent, body="Any news?")
+        self.assertEqual(incident.status, Status.PENDING_USER)
+        with self.at(days=3):
+            add_comment(incident, author=self.reporter, body="Here you go")
+        incident.refresh_from_db()
+        self.assertEqual(incident.status, Status.IN_PROGRESS)
+        self.assertIsNone(incident.sla_paused_at)
+        self.assertEqual(incident.resolution_due_at, due + timedelta(days=3))
+        # Paused time survives a later recalculation from priority.
+        apply_sla_policy(incident)
+        self.assertEqual(incident.resolution_due_at, due + timedelta(days=3))
+
+    def test_resolving_while_pending_excludes_paused_time(self):
+        incident = self.make(Status.PENDING_USER)
+        with self.at(days=3):
+            resolve_incident(incident, resolution_note="Done", actor=self.agent)
+        incident.refresh_from_db()
+        self.assertFalse(incident.sla_resolution_breached)
+        self.assertEqual(get_sla_status(incident)["state"], "MET")
+
+    # 4. Reopening resumes the clock instead of breaching
+
+    def test_reopen_resumes_with_remaining_time(self):
+        incident = self.make()
+        due = incident.resolution_due_at
+        with self.at(hours=1):
+            resolve_incident(incident, resolution_note="Fixed", actor=self.agent)
+        with self.at(days=10):
+            reopen_incident(incident, reason="Back again", actor=self.agent)
+            self.assertEqual(get_sla_status(incident)["state"], "ON_TRACK")
+        incident.refresh_from_db()
+        self.assertEqual(incident.resolution_due_at, due + timedelta(days=10, hours=-1))
+
+    # 5. Stale copies must not overwrite newer changes
+
+    def test_stale_status_change_does_not_undo_resolution(self):
+        incident = self.make()
+        stale = Incident.objects.get(pk=incident.pk)
+        resolve_incident(incident, resolution_note="Fixed", actor=self.agent)
+        with self.assertRaises(ValidationError):
+            change_incident_status(stale, Status.PENDING_USER, actor=self.agent)
+        incident.refresh_from_db()
+        self.assertEqual(incident.status, Status.RESOLVED)
+
+    def test_stale_escalations_both_count(self):
+        incident = self.make()
+        stale = Incident.objects.get(pk=incident.pk)
+        escalate_incident(incident, reason="one", actor=self.agent)
+        escalate_incident(stale, reason="two", actor=self.agent)
+        incident.refresh_from_db()
+        self.assertEqual(incident.escalation_level, 2)
+
+    # 6. Auto-assignment respects capacity
+
+    def test_auto_assignment_stops_at_agent_limit(self):
+        self.agent.max_active_tickets = 1
+        self.agent.save()
+        tickets = [create_incident(reporter=self.reporter, title="t", description="d") for _ in range(2)]
+        self.assertEqual([t.assignee for t in tickets], [self.agent, None])
+        self.assertEqual(tickets[1].support_team, self.team)

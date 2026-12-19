@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Case, IntegerField, Q, Value, When
 from django.http import FileResponse, Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -62,7 +63,7 @@ from .permissions import (
     manageable_teams_for,
     visible_incidents,
 )
-from .sla import escalate_incident, get_sla_status
+from .sla import apply_sla_policy, escalate_incident, get_sla_status, resolution_overdue_q
 
 PRIORITY_RANK = Case(
     When(priority=Priority.CRITICAL, then=Value(4)),
@@ -151,7 +152,7 @@ def incident_list(request):
             Q(status__in=OPEN_STATUSES)
             & (
                 Q(sla_resolution_breached=True)
-                | Q(resolution_due_at__lt=now)
+                | resolution_overdue_q(now)
                 | (Q(acknowledged_at__isnull=True) & (Q(sla_response_breached=True) | Q(response_due_at__lt=now)))
             )
         )
@@ -317,7 +318,7 @@ def incident_detail(request, pk):
     valid_status_choices = [
         (val, label)
         for val, label in Status.choices
-        if val == incident.status or (val in allowed_next and val not in {Status.RESOLVED, Status.CLOSED})
+        if val == incident.status or val in allowed_next
     ]
     # Allow editing if staff manages it or reporter while NEW
     can_edit = manage_allowed or (incident.reporter_id == request.user.pk and incident.status == Status.NEW)
@@ -354,8 +355,11 @@ def incident_detail(request, pk):
 
 
 @login_required
+@transaction.atomic
 def incident_edit(request, pk):
-    incident = get_object_or_404(Incident, pk=pk)
+    # The form saves the whole row, so hold the lock to avoid overwriting a concurrent change.
+    queryset = Incident.objects.select_for_update() if request.method == "POST" else Incident.objects
+    incident = get_object_or_404(queryset, pk=pk)
     if not can_view_incident(request.user, incident):
         raise Http404("Incident not found.")
 
@@ -375,6 +379,8 @@ def incident_edit(request, pk):
         form = IncidentEditForm(request.POST, instance=incident)
         if form.is_valid():
             updated = form.save()
+            if updated.priority != old_values["priority"] and updated.is_open:
+                apply_sla_policy(updated)
             for field, old_val in old_values.items():
                 new_val = (
                     updated.service.name if field == "service" and updated.service

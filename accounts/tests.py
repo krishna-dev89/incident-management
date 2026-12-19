@@ -189,8 +189,51 @@ class AccountAuthAndSecurityTests(TestCase):
         self.assertRedirects(resp, reverse("profile"))
         user.refresh_from_db()
         self.assertEqual(user.first_name, "Jordan")
-        self.assertEqual(user.email, "jordan.lee@example.com")
         self.assertEqual(user.job_title, "Systems Engineer")
+
+    def _change_email(self, user, email):
+        self.client.force_login(user)
+        self.client.post(
+            reverse("profile"),
+            {"first_name": "Jo", "last_name": "Lee", "email": email, "job_title": ""},
+        )
+        user.refresh_from_db()
+
+    def _confirmation_link(self):
+        return re.search(r"/accounts/email/confirm/\S+", mail.outbox[-1].body).group(0)
+
+    def test_email_change_applies_only_after_confirmation(self):
+        user = User.objects.create_user(username="worker", email="worker@example.com", password="password")
+        self._change_email(user, "new@example.com")
+        self.assertEqual(user.first_name, "Jo")
+        self.assertEqual(user.email, "worker@example.com")
+        self.assertEqual(user.pending_email, "new@example.com")
+        self.assertEqual(mail.outbox[-1].to, ["new@example.com"])
+
+        link = self._confirmation_link()
+        self.assertRedirects(self.client.get(link), reverse("profile"))
+        user.refresh_from_db()
+        self.assertEqual(user.email, "new@example.com")
+        self.assertEqual(user.pending_email, "")
+        self.assertEqual(self.client.get(link).status_code, 400)
+
+    def test_email_change_link_rejected_when_superseded_or_address_taken(self):
+        user = User.objects.create_user(username="worker", email="worker@example.com", password="password")
+        self._change_email(user, "first@example.com")
+        old_link = self._confirmation_link()
+        self._change_email(user, "second@example.com")
+        self.assertEqual(self.client.get(old_link).status_code, 400)
+
+        User.objects.create_user(username="rival", email="second@example.com", password="password")
+        self.assertEqual(self.client.get(self._confirmation_link()).status_code, 400)
+        user.refresh_from_db()
+        self.assertEqual(user.email, "worker@example.com")
+
+    @override_settings(REQUIRE_ACCOUNT_ACTIVATION=False)
+    def test_email_change_is_immediate_when_verification_is_disabled(self):
+        user = User.objects.create_user(username="worker", email="worker@example.com", password="password")
+        self._change_email(user, "new@example.com")
+        self.assertEqual(user.email, "new@example.com")
 
     def test_only_admin_role_can_access_admin_panel(self):
         team = SupportTeam.objects.create(name="Test Desk", is_active=True)

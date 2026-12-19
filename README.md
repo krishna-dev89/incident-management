@@ -17,11 +17,14 @@ A production-ready Django incident-management platform built with PostgreSQL/Sup
   - Requires a non-empty resolution note before resolving.
   - Requires `RESOLVED` status before closing (direct `NEW -> CLOSED` is rejected).
   - Supports reopening `RESOLVED` or `CLOSED` tickets with a reason and reopen counter.
+  - Plain status updates cannot resolve, close, or reopen a ticket; those always go through their dedicated actions.
+  - Auto-assignment skips agents at their `max_active_tickets` limit; if the whole team is full, the ticket waits unassigned in the team queue.
   - Automatic ticket keys (`INC-0001`), timestamps (`created_at`, `assigned_at`, `acknowledged_at`, `resolved_at`, `closed_at`, `reopened_at`), service-based team routing, least-loaded agent assignment, and immutable `AuditLog` entries.
 - **SLA & Escalations**: Priority-based `SLAPolicy` targets, live response/resolution deadlines, `ON_TRACK` / `AT_RISK` / `BREACHED` / `MET` / `MISSED` states, idempotent `EscalationRule` engine, manual escalation with optional priority promotion, and `python manage.py check_sla_escalations`.
+- **SLA Clock**: The resolution clock pauses in `PENDING_USER` and while a ticket is resolved. A public reply from the reporter returns a pending ticket to `IN_PROGRESS`. Changing the priority of an open ticket recalculates its deadlines from its creation time, excluding paused time.
 - **Controlled Attachments**: Allowlisted extensions/MIME types + magic-byte checks (`.svg`, `.html`, `.exe`, etc. blocked), size/count limits, UUID storage outside `static/`, authenticated downloads with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, and internal staff-only attachments.
 - **Email Notifications**: Plain-text + HTML emails with `NotificationLog` tracking for creation, assignment, public comments, internal comments (strictly excluding reporters), status changes, resolution, closure, reopening, and escalations.
-- **Authentication & Session Security**: Public signup creates only `END_USER` accounts requiring email activation (single-use token), resend activation (non-enumerating), inactive/suspended account handling, `ActiveUserRequiredMiddleware` immediate session revocation, password reset & change flows, database-backed sessions (`HttpOnly`, `SameSite=Lax`, `Secure` in prod), CSRF protection, HSTS, proxy SSL trust, and hardened headers.
+- **Authentication & Session Security**: Public signup creates only `END_USER` accounts requiring email activation (single-use token), resend activation (non-enumerating), inactive/suspended account handling, `ActiveUserRequiredMiddleware` immediate session revocation, password reset & change flows, confirmed email changes, database-backed sessions (`HttpOnly`, `SameSite=Lax`, `Secure` in prod), CSRF protection, HSTS, proxy SSL trust, and hardened headers.
 
 ## Local Setup (SQLite fallback)
 

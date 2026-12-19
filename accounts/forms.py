@@ -156,3 +156,23 @@ class ProfileUpdateForm(forms.ModelForm):
         if User.objects.filter(email__iexact=email).exclude(pk=self.instance.pk).exists():
             raise ValidationError("Another account is already using this email address.")
         return email
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._current_email = self.instance.email
+        self.email_needs_confirmation = False
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        new_email = self.cleaned_data["email"]
+        if new_email == self._current_email.lower():
+            user.email = self._current_email
+        elif settings.REQUIRE_ACCOUNT_ACTIVATION:
+            user.email = self._current_email
+            user.pending_email = new_email
+            self.email_needs_confirmation = True
+        else:
+            user.pending_email = ""
+        if commit:
+            user.save()
+        return user

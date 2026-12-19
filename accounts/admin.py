@@ -31,6 +31,7 @@ class CustomUserAdmin(AdminPermissionMixin, UserAdmin):
                     "job_title",
                     "max_active_tickets",
                     "email_verified",
+                    "pending_email",
                     "activated_at",
                     "deactivated_at",
                 )
@@ -43,7 +44,7 @@ class CustomUserAdmin(AdminPermissionMixin, UserAdmin):
             {"fields": ("email", "role", "support_team", "job_title", "max_active_tickets")},
         ),
     )
-    readonly_fields = ("activated_at", "deactivated_at")
+    readonly_fields = ("pending_email", "activated_at", "deactivated_at")
 
     @admin.action(description="Activate selected users")
     def activate_users(self, request, queryset):
