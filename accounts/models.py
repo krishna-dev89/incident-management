@@ -39,6 +39,8 @@ class User(AbstractUser):
     job_title = models.CharField(max_length=120, blank=True)
     max_active_tickets = models.PositiveSmallIntegerField(default=10)
     email_verified = models.BooleanField(default=True)
+    # New address awaiting confirmation; `email` stays in use until then.
+    pending_email = models.EmailField(blank=True)
     activated_at = models.DateTimeField(null=True, blank=True)
     deactivated_at = models.DateTimeField(null=True, blank=True)
 

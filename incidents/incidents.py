@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 
 from accounts.models import Role, SupportTeam, User
@@ -15,15 +15,21 @@ from .notifications import (
     notify_incident_resolved,
     notify_incident_status_changed,
 )
-from .sla import apply_sla_policy, recalculate_sla_flags
+from .sla import (
+    apply_sla_policy,
+    exclude_from_sla_clock,
+    lock_incident,
+    recalculate_sla_flags,
+    resume_sla_clock,
+)
 
+# Plain status changes only. Resolving, closing and reopening carry extra data
+# (notes, reasons, timestamps) and must go through their own functions below.
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     Status.NEW: {Status.TRIAGED, Status.IN_PROGRESS},
-    Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER, Status.RESOLVED},
-    Status.IN_PROGRESS: {Status.PENDING_USER, Status.RESOLVED},
-    Status.PENDING_USER: {Status.IN_PROGRESS, Status.RESOLVED},
-    Status.RESOLVED: {Status.CLOSED, Status.IN_PROGRESS},
-    Status.CLOSED: {Status.IN_PROGRESS},
+    Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER},
+    Status.IN_PROGRESS: {Status.PENDING_USER},
+    Status.PENDING_USER: {Status.IN_PROGRESS},
 }
 
 
@@ -37,7 +43,7 @@ def resolve_support_team(service=None, explicit_team=None):
 
 
 def select_least_loaded_agent(support_team):
-    """Select the active AGENT in the given team with the fewest open assigned incidents."""
+    """Select the team's active AGENT with the fewest open incidents, skipping agents at capacity."""
     if support_team is None:
         return None
     open_filter = ~Q(assigned_incidents__status__in=[Status.RESOLVED, Status.CLOSED])
@@ -48,6 +54,7 @@ def select_least_loaded_agent(support_team):
             is_active=True,
         )
         .annotate(open_count=Count("assigned_incidents", filter=open_filter))
+        .filter(open_count__lt=F("max_active_tickets"))
         .order_by("open_count", "pk")
         .first()
     )
@@ -76,11 +83,14 @@ def create_incident(
 
     target_team = resolve_support_team(service=service, explicit_team=support_team)
     target_assignee = assignee
-    if target_assignee is None and auto_assign and target_team is not None:
-        target_assignee = select_least_loaded_agent(target_team)
 
     now = timezone.now()
     with transaction.atomic():
+        if target_assignee is None and auto_assign and target_team is not None:
+            # Serialize auto-assignment per team so simultaneous tickets can't exceed an agent's limit.
+            SupportTeam.objects.select_for_update().get(pk=target_team.pk)
+            target_assignee = select_least_loaded_agent(target_team)
+
         incident = Incident.objects.create(
             reporter=reporter,
             title=cleaned_title,
@@ -123,11 +133,12 @@ def create_incident(
 
 def acknowledge_incident(incident: Incident, *, actor=None) -> Incident:
     """Record first acknowledgment timestamp for SLA response-time tracking."""
-    if incident.acknowledged_at is not None:
-        return incident
-
     now = timezone.now()
     with transaction.atomic():
+        lock_incident(incident)
+        if incident.acknowledged_at is not None:
+            return incident
+
         incident.acknowledged_at = now
         update_fields = ["acknowledged_at", "updated_at"]
         if incident.response_due_at and now > incident.response_due_at:
@@ -154,26 +165,29 @@ def change_incident_status(
     if new_status not in Status.values:
         raise ValidationError(f"Invalid status: {new_status}")
 
-    old_status = incident.status
-    if old_status == new_status:
-        return incident
-
-    allowed_next = ALLOWED_TRANSITIONS.get(old_status, set())
-    if new_status not in allowed_next:
-        raise ValidationError(
-            f"Cannot transition incident from {old_status} to {new_status}."
-        )
-
-    if new_status == Status.RESOLVED and not (incident.resolution_note or "").strip():
-        raise ValidationError("A resolution note is required before resolving an incident.")
-
-    if new_status == Status.CLOSED and old_status != Status.RESOLVED:
-        raise ValidationError("Only resolved incidents can be closed.")
-
     now = timezone.now()
     with transaction.atomic():
+        lock_incident(incident)
+        old_status = incident.status
+        if old_status == new_status:
+            return incident
+
+        if new_status in {Status.RESOLVED, Status.CLOSED}:
+            raise ValidationError("Use the Resolve or Close action to complete an incident.")
+        if not incident.is_open:
+            raise ValidationError("Use the Reopen action to resume a resolved or closed incident.")
+        if new_status not in ALLOWED_TRANSITIONS.get(old_status, set()):
+            raise ValidationError(
+                f"Cannot transition incident from {old_status} to {new_status}."
+            )
+
         incident.status = new_status
         update_fields = ["status", "updated_at"]
+        if new_status == Status.PENDING_USER:
+            incident.sla_paused_at = now
+            update_fields.append("sla_paused_at")
+        else:
+            update_fields.extend(resume_sla_clock(incident, now))
 
         # Automatically record acknowledgment when staff moves ticket out of NEW
         if (
@@ -219,16 +233,18 @@ def resolve_incident(
     if not cleaned_note:
         raise ValidationError("A resolution note is required.")
 
-    if incident.status not in {Status.TRIAGED, Status.IN_PROGRESS, Status.PENDING_USER}:
-        raise ValidationError("Incident must be active before it can be resolved.")
-
     now = timezone.now()
     with transaction.atomic():
+        lock_incident(incident)
+        if incident.status not in {Status.TRIAGED, Status.IN_PROGRESS, Status.PENDING_USER}:
+            raise ValidationError("Incident must be active before it can be resolved.")
+
         old_status = incident.status
         incident.resolution_note = cleaned_note
         incident.resolved_at = now
         incident.status = Status.RESOLVED
         update_fields = ["resolution_note", "resolved_at", "status", "updated_at"]
+        update_fields.extend(resume_sla_clock(incident, now))
 
         if incident.acknowledged_at is None:
             incident.acknowledged_at = now
@@ -266,11 +282,12 @@ def close_incident(
     *,
     actor=None,
 ) -> Incident:
-    if incident.status != Status.RESOLVED:
-        raise ValidationError("Only resolved incidents can be closed.")
-
     now = timezone.now()
     with transaction.atomic():
+        lock_incident(incident)
+        if incident.status != Status.RESOLVED:
+            raise ValidationError("Only resolved incidents can be closed.")
+
         old_status = incident.status
         incident.status = Status.CLOSED
         incident.closed_at = now
@@ -294,16 +311,21 @@ def reopen_incident(
     reason: str,
     actor=None,
 ) -> Incident:
-    if incident.status not in {Status.RESOLVED, Status.CLOSED}:
-        raise ValidationError("Only resolved or closed incidents can be reopened.")
-
     cleaned_reason = (reason or "").strip()
     if not cleaned_reason:
         raise ValidationError("Please provide a reason for reopening this incident.")
 
     now = timezone.now()
     with transaction.atomic():
+        lock_incident(incident)
+        if incident.status not in {Status.RESOLVED, Status.CLOSED}:
+            raise ValidationError("Only resolved or closed incidents can be reopened.")
+
         old_status = incident.status
+        # Time spent resolved doesn't count: the ticket resumes with the time it had left.
+        exclude_from_sla_clock(incident, incident.resolved_at or incident.closed_at or now, now)
+        # Recompute in case the priority was edited while the ticket was resolved.
+        apply_sla_policy(incident, save=False)
         incident.status = Status.IN_PROGRESS
         incident.closed_at = None
         incident.resolved_at = None
@@ -316,6 +338,9 @@ def reopen_incident(
                 "resolved_at",
                 "reopened_at",
                 "reopen_count",
+                "sla_paused_duration",
+                "response_due_at",
+                "resolution_due_at",
                 "updated_at",
             ]
         )
@@ -347,11 +372,12 @@ def assign_incident(
     support_team=None,
     actor=None,
 ) -> Incident:
-    old_assignee = incident.assignee
-    old_team = incident.support_team
     now = timezone.now()
 
     with transaction.atomic():
+        lock_incident(incident)
+        old_assignee = incident.assignee
+        old_team = incident.support_team
         updated_fields = []
 
         if old_assignee != assignee:
@@ -409,6 +435,7 @@ def add_comment(
         raise ValidationError("Comment body cannot be empty.")
 
     with transaction.atomic():
+        lock_incident(incident)
         comment = IncidentComment.objects.create(
             incident=incident,
             author=author,
@@ -432,6 +459,15 @@ def add_comment(
             new_value=(cleaned_body[:120] + "...") if len(cleaned_body) > 120 else cleaned_body,
             is_internal=is_internal,
         )
+
+        # The requester has answered, so hand the ticket back and restart the SLA clock.
+        # The comment email already tells the assignee, so skip the status email.
+        if (
+            not is_internal
+            and author.pk == incident.reporter_id
+            and incident.status == Status.PENDING_USER
+        ):
+            change_incident_status(incident, Status.IN_PROGRESS, actor=author, notify=False)
 
     transaction.on_commit(lambda: notify_incident_comment(incident, comment))
     return comment

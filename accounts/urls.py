@@ -7,6 +7,7 @@ urlpatterns = [
     path("login/", views.ServiceDeskLoginView.as_view(), name="login"),
     path("logout/", views.ServiceDeskLogoutView.as_view(), name="logout"),
     path("profile/", views.profile, name="profile"),
+    path("email/confirm/<uidb64>/<token>/", views.confirm_email_change, name="confirm_email_change"),
     path("activation/sent/", views.activation_sent, name="activation_sent"),
     path("activation/resend/", views.resend_activation, name="resend_activation"),
     path("activate/<uidb64>/<token>/", views.activate_account, name="activate_account"),

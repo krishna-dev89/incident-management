@@ -162,6 +162,10 @@ class Incident(models.Model):
     resolution_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
     sla_response_breached = models.BooleanField(default=False)
     sla_resolution_breached = models.BooleanField(default=False)
+    # Set while the resolution clock is stopped (status PENDING_USER).
+    sla_paused_at = models.DateTimeField(null=True, blank=True)
+    # Total time already excluded from the resolution clock.
+    sla_paused_duration = models.DurationField(default=timedelta)
     escalation_level = models.PositiveSmallIntegerField(default=0)
     escalated_at = models.DateTimeField(null=True, blank=True)
     escalation_reason = models.CharField(max_length=255, blank=True)

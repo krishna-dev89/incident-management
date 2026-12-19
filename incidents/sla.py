@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 from .models import (
@@ -31,11 +32,47 @@ def get_policy_for_priority(priority: str) -> dict:
     return DEFAULT_SLA_TARGETS.get(priority, DEFAULT_SLA_TARGETS[Priority.MEDIUM])
 
 
+def lock_incident(incident: Incident) -> Incident:
+    """Lock the row and reload it so decisions use current data. Call inside transaction.atomic()."""
+    incident.refresh_from_db(from_queryset=Incident.objects.select_for_update())
+    return incident
+
+
+def resolution_overdue_q(now) -> Q:
+    """Match incidents past their resolution deadline, honouring a paused clock."""
+    return Q(sla_paused_at__isnull=True, resolution_due_at__lt=now) | Q(
+        sla_paused_at__isnull=False, resolution_due_at__lt=F("sla_paused_at")
+    )
+
+
+def exclude_from_sla_clock(incident: Incident, since, now) -> list[str]:
+    """Push the resolution deadline back by the time between since and now. Does not save."""
+    elapsed = max(timedelta(), now - since)
+    incident.sla_paused_duration += elapsed
+    if incident.resolution_due_at:
+        incident.resolution_due_at += elapsed
+    return ["sla_paused_duration", "resolution_due_at"]
+
+
+def resume_sla_clock(incident: Incident, now) -> list[str]:
+    """Restart a paused resolution clock. Returns the changed fields; does not save."""
+    if incident.sla_paused_at is None:
+        return []
+    fields = exclude_from_sla_clock(incident, incident.sla_paused_at, now)
+    incident.sla_paused_at = None
+    return [*fields, "sla_paused_at"]
+
+
 def apply_sla_policy(incident: Incident, *, base_time=None, save: bool = True) -> Incident:
+    """Set deadlines from the current priority, measured from creation plus any paused time."""
     base = base_time or incident.created_at or timezone.now()
     cfg = get_policy_for_priority(incident.priority)
-    incident.response_due_at = base + timedelta(minutes=cfg["response"])
-    incident.resolution_due_at = base + timedelta(minutes=cfg["resolution"])
+    # Once acknowledged, the response SLA has been judged and must not be rewritten.
+    if incident.acknowledged_at is None:
+        incident.response_due_at = base + timedelta(minutes=cfg["response"])
+    incident.resolution_due_at = (
+        base + timedelta(minutes=cfg["resolution"]) + incident.sla_paused_duration
+    )
     if save and incident.pk:
         incident.save(update_fields=["response_due_at", "resolution_due_at", "updated_at"])
     return incident
@@ -99,9 +136,11 @@ def get_sla_status(incident: Incident, now=None) -> dict:
         resolution_display = f"Resolved in {_format_duration(res_seconds)}"
         elapsed_percent = 100 if res_breached else min(100, int((res_seconds / max(1.0, (incident.resolution_due_at - incident.created_at).total_seconds())) * 100)) if incident.resolution_due_at else 0
     elif incident.resolution_due_at:
-        remaining = (incident.resolution_due_at - current).total_seconds()
-        total = max(1.0, (incident.resolution_due_at - incident.created_at).total_seconds())
-        elapsed_percent = max(0, int(((current - incident.created_at).total_seconds() / total) * 100.0))
+        clock = incident.sla_paused_at or current
+        paused = incident.sla_paused_duration
+        remaining = (incident.resolution_due_at - clock).total_seconds()
+        total = max(1.0, (incident.resolution_due_at - incident.created_at - paused).total_seconds())
+        elapsed_percent = max(0, int(((clock - incident.created_at - paused).total_seconds() / total) * 100.0))
         if remaining < 0 or incident.sla_resolution_breached:
             resolution_state = "BREACHED"
             resolution_display = f"Overdue {_format_duration(remaining)}"
@@ -111,6 +150,8 @@ def get_sla_status(incident: Incident, now=None) -> dict:
         else:
             resolution_state = "ON_TRACK"
             resolution_display = f"Due in {_format_duration(remaining)}"
+        if incident.sla_paused_at:
+            resolution_display = f"Paused · {resolution_display}"
     else:
         resolution_state = "ON_TRACK"
         resolution_display = "No deadline"
@@ -172,7 +213,12 @@ def recalculate_sla_flags(incident: Incident, now=None, save: bool = True) -> bo
         incident.sla_response_breached = True
         changed_fields.append("sla_response_breached")
 
-    res_check_time = incident.resolved_at or (incident.closed_at if incident.status == Status.CLOSED else current)
+    res_check_time = (
+        incident.resolved_at
+        or (incident.closed_at if incident.status == Status.CLOSED else None)
+        or incident.sla_paused_at
+        or current
+    )
     if (
         incident.resolution_due_at
         and not incident.sla_resolution_breached
@@ -205,10 +251,10 @@ def escalate_incident(
         raise ValidationError("An escalation reason is required.")
 
     now = timezone.now()
-    prev_priority = incident.priority
-    new_priority = _bump_priority(prev_priority) if bump_priority else prev_priority
-
     with transaction.atomic():
+        lock_incident(incident)
+        prev_priority = incident.priority
+        new_priority = _bump_priority(prev_priority) if bump_priority else prev_priority
         incident.escalation_level = (incident.escalation_level or 0) + 1
         incident.escalated_at = now
         incident.escalation_reason = cleaned_reason[:255]
@@ -217,6 +263,9 @@ def escalate_incident(
         if new_priority != prev_priority:
             incident.priority = new_priority
             update_fields.append("priority")
+            if incident.is_open:
+                apply_sla_policy(incident, save=False)
+                update_fields.extend(["response_due_at", "resolution_due_at"])
             AuditLog.objects.create(
                 incident=incident,
                 actor=actor,
@@ -275,7 +324,7 @@ def _rule_matches(rule: EscalationRule, incident: Incident, sla_info: dict, now)
         if not incident.resolution_due_at:
             return False, ""
         deadline = incident.resolution_due_at + timedelta(minutes=rule.threshold_minutes)
-        if now >= deadline:
+        if (incident.sla_paused_at or now) >= deadline:
             return True, f"Rule '{rule.name}': resolution SLA breached."
 
     elif rule.trigger_type == EscalationTrigger.AT_RISK:
@@ -312,36 +361,38 @@ def evaluate_escalations(*, now=None, dry_run: bool = False) -> dict:
     )
 
     for incident in active_incidents:
-        if dry_run:
-            if recalculate_sla_flags(incident, now=current, save=False):
-                breaches_marked += 1
-        else:
-            if recalculate_sla_flags(incident, now=current, save=True):
-                breaches_marked += 1
-
-        sla_info = get_sla_status(incident, now=current)
-
-        for rule in rules:
-            if (incident.pk, rule.pk) in existing_pairs:
-                continue
-            matched, reason = _rule_matches(rule, incident, sla_info, current)
-            if not matched:
-                continue
-
-            escalations_triggered += 1
+        with transaction.atomic():
             if not dry_run:
-                escalate_incident(
-                    incident,
-                    reason=reason,
-                    actor=None,
-                    bump_priority=rule.bump_priority,
-                    rule=rule,
-                    trigger_type=rule.trigger_type,
-                    to_team_lead=rule.escalate_to_team_lead,
-                    to_admins=rule.escalate_to_admins,
-                    to_assignee=rule.notify_assignee,
-                )
-                existing_pairs.add((incident.pk, rule.pk))
+                lock_incident(incident)
+                if not incident.is_open:
+                    continue  # Resolved since the list was loaded.
+
+            if recalculate_sla_flags(incident, now=current, save=not dry_run):
+                breaches_marked += 1
+
+            sla_info = get_sla_status(incident, now=current)
+
+            for rule in rules:
+                if (incident.pk, rule.pk) in existing_pairs:
+                    continue
+                matched, reason = _rule_matches(rule, incident, sla_info, current)
+                if not matched:
+                    continue
+
+                escalations_triggered += 1
+                if not dry_run:
+                    escalate_incident(
+                        incident,
+                        reason=reason,
+                        actor=None,
+                        bump_priority=rule.bump_priority,
+                        rule=rule,
+                        trigger_type=rule.trigger_type,
+                        to_team_lead=rule.escalate_to_team_lead,
+                        to_admins=rule.escalate_to_admins,
+                        to_assignee=rule.notify_assignee,
+                    )
+                    existing_pairs.add((incident.pk, rule.pk))
 
     return {
         "checked": len(active_incidents),

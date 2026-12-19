@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from accounts.models import Role, SupportTeam, User
 from .models import AuditLog, Incident, Priority, Service, Status
-from .sla import get_sla_status
+from .sla import get_sla_status, resolution_overdue_q
 
 OPEN_STATUSES = [Status.NEW, Status.TRIAGED, Status.IN_PROGRESS, Status.PENDING_USER]
 
@@ -73,7 +73,7 @@ def get_dashboard_summary(queryset, now=None) -> dict:
             filter=Q(status__in=OPEN_STATUSES)
             & (
                 Q(sla_resolution_breached=True)
-                | Q(resolution_due_at__lt=current)
+                | resolution_overdue_q(current)
                 | (Q(acknowledged_at__isnull=True) & (Q(sla_response_breached=True) | Q(response_due_at__lt=current)))
             ),
         ),
@@ -248,6 +248,8 @@ def get_sla_summary(queryset, now=None) -> dict:
         "resolution_due_at",
         "sla_response_breached",
         "sla_resolution_breached",
+        "sla_paused_at",
+        "sla_paused_duration",
     )
     for incident in incidents.iterator(chunk_size=200):
         info = get_sla_status(incident, now=current)
@@ -337,7 +339,7 @@ def get_team_performance(teams_qs=None, incidents_qs=None) -> list[dict]:
             breached=Count(
                 "id",
                 filter=Q(sla_resolution_breached=True)
-                | (Q(status__in=OPEN_STATUSES, resolution_due_at__lt=now)),
+                | (Q(status__in=OPEN_STATUSES) & resolution_overdue_q(now)),
             ),
             met=Count(
                 "id",
@@ -399,7 +401,7 @@ def get_agent_workload(users_qs=None, incidents_qs=None) -> list[dict]:
             breached=Count(
                 "id",
                 filter=Q(status__in=OPEN_STATUSES)
-                & (Q(sla_resolution_breached=True) | Q(resolution_due_at__lt=now)),
+                & (Q(sla_resolution_breached=True) | resolution_overdue_q(now)),
             ),
             resolved_total=Count("id", filter=Q(status__in=[Status.RESOLVED, Status.CLOSED])),
         )

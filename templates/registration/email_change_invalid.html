@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Invalid Confirmation Link — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="card auth-card">
+        <div class="auth-brand"><span class="brand-mark">SD</span><span>IT Service Desk</span></div>
+        <h1>Confirmation Link Invalid</h1>
+        <p>This link is invalid, expired, or has already been used, or the address now belongs to another account. Your email address has not been changed.</p>
+        <a href="{% url 'profile' %}" class="btn btn-block">Go to Profile</a>
+    </div>
+</div>
+{% endblock %}
