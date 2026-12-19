@@ -129,12 +129,8 @@ MAILERS = {
 }
 
 AUTH_USER_MODEL = "accounts.User"
+ROOT_URLCONF = "config.urls"
 
-from django.contrib import admin
-from django.urls import include, path
-
-urlpatterns = [
-    path("admin/", admin.site.urls),
-    path("accounts/", include("django.contrib.auth.urls")),
-    path("", include("incidents.urls")),
-]
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "incident_list"
+LOGOUT_REDIRECT_URL = "login"

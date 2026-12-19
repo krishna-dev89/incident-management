@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Sign Up — IT Service Desk{% endblock %}
+
+{% block extra_css %}
+<style>
+    body { background: radial-gradient(circle at top right, rgba(214,169,79,0.16), transparent 28%), var(--canvas); }
+    .auth-wrap { min-height: calc(100vh - 4.5rem); display: grid; place-items: center; }
+    .signup-box { max-width: 460px; width: 100%; margin: 0; padding: 2rem; }
+    .signup-box h1 { margin-bottom: 0.35rem; }
+    .signup-box > p { color: var(--muted); margin-bottom: 1.25rem; }
+    .signup-box form p { margin-bottom: 1rem; }
+    .signup-box label { display: block; font-weight: 600; margin-bottom: 0.35rem; }
+    .signup-box input { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; }
+    .signup-box .helptext { display: block; color: var(--muted); font-size: 0.78rem; margin-top: 0.25rem; }
+    .errorlist { color: #b91c1c; list-style: none; margin-bottom: 0.35rem; }
+    .login-link { display: block; text-align: center; margin-top: 1rem; color: var(--primary); }
+    @media (max-width: 760px) {
+        .auth-wrap { min-height: calc(100vh - 64px); padding: 0.75rem; }
+        .signup-box { max-width: 460px; padding: 1.25rem; }
+        .signup-box input { min-height: 44px; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+<div class="card signup-box">
+    <h1>Create Account</h1>
+    <p>Sign up to report and track incidents.</p>
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit" class="btn" style="width:100%">Create Account</button>
+    </form>
+    <a class="login-link" href="{% url 'login' %}">Already have an account? Sign in</a>
+</div>
+</div>
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}New Incident — IT Service Desk{% endblock %}
+
+{% block extra_css %}
+<style>
+    .form-shell { max-width: 720px; padding: 1.8rem; }
+    .form-shell h1 { margin: 0.15rem 0 1.25rem; font-family: Georgia, "Times New Roman", serif; }
+    .form-grid { display: grid; gap: 1rem; }
+    .form-control { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem; }
+    label { display: block; margin-bottom: 0.35rem; font-size: 0.88rem; font-weight: 600; }
+    .form-actions { display: flex; gap: 0.75rem; }
+    .btn-secondary { background: #e2e8f0; color: var(--text); padding: 0.55rem 1.1rem; border-radius: 6px; text-decoration: none; }
+    .errorlist { color: #b91c1c; margin-bottom: 0.5rem; list-style: none; }
+    @media (max-width: 760px) {
+        .form-shell { max-width: none; padding: 1.1rem; }
+        .form-shell h1 { font-size: 1.45rem; }
+        .form-control { min-height: 44px; }
+        textarea.form-control { min-height: 120px; }
+        .form-actions { display: grid; grid-template-columns: 1fr 1fr; }
+        .form-actions .btn, .form-actions .btn-secondary { width: 100%; min-height: 44px; justify-content: center; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card form-shell">
+    <h1 style="margin-bottom: 1.25rem;">New Incident</h1>
+    <form method="post" class="form-grid">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div class="form-actions">
+            <button type="submit" class="btn">Create Incident</button>
+            <a href="{% url 'incident_list' %}" class="btn-secondary">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

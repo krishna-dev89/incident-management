@@ -4,7 +4,9 @@
 
 {% block extra_css %}
 <style>
-    .login-box { max-width: 400px; margin: 4rem auto; }
+    body { background: radial-gradient(circle at top right, rgba(214,169,79,0.16), transparent 28%), var(--canvas); }
+    .auth-wrap { min-height: calc(100vh - 4.5rem); display: grid; place-items: center; }
+    .login-box { max-width: 420px; width: 100%; margin: 0; padding: 2rem; }
     .login-box h1 { font-size: 1.4rem; margin-bottom: 0.4rem; }
     .login-box p { color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
     .form-group { margin-bottom: 1rem; }
@@ -17,10 +19,16 @@
         font-size: 0.95rem;
     }
     .error-text { color: #b91c1c; font-size: 0.88rem; margin-bottom: 1rem; }
+    @media (max-width: 760px) {
+        .auth-wrap { min-height: calc(100vh - 64px); padding: 0.75rem; }
+        .login-box { max-width: 420px; padding: 1.25rem; }
+        .form-group input { min-height: 44px; }
+    }
 </style>
 {% endblock %}
 
 {% block content %}
+<div class="auth-wrap">
 <div class="card login-box">
     <h1>Sign In</h1>
     <p>Enter your service desk credentials to continue.</p>
@@ -41,5 +49,7 @@
         </div>
         <button type="submit" class="btn" style="width:100%;">Sign In</button>
     </form>
+    <a class="login-link" href="{% url 'signup' %}" style="display:block;text-align:center;margin-top:1rem;color:var(--primary)">Create a new account</a>
+</div>
 </div>
 {% endblock %}

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+
+{% block title %}{{ incident.ticket_key }} — IT Service Desk{% endblock %}
+
+{% block extra_css %}
+<style>
+    .detail-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 0.8fr); gap: 1.25rem; }
+    .detail-card { padding: 1.8rem; }
+    .detail-title { margin: 0.15rem 0 0.7rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.75rem; }
+    .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+    .meta-grid div { min-height: 72px; padding: 0.75rem; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 6px; }
+    .meta-label { display: block; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .description { white-space: pre-wrap; margin: 1rem 0; }
+    .section { margin-top: 1.25rem; }
+    .comment { border-top: 1px solid var(--border); padding: 0.9rem 0; }
+    .comment-meta { color: var(--muted); font-size: 0.82rem; }
+    .form-control { width: 100%; min-height: 40px; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--ink); }
+    .manage-form { display: grid; gap: 0.75rem; }
+    .internal-label { font-size: 0.82rem; }
+    @media (max-width: 760px) {
+        .detail-grid { grid-template-columns: 1fr; }
+        .detail-card { padding: 1.1rem; }
+        .detail-title { font-size: 1.35rem; }
+        .meta-grid { grid-template-columns: 1fr; }
+        .meta-grid div { min-height: 62px; }
+        .comment form textarea, .manage-form select, .manage-form button { width: 100%; }
+        .manage-form button, .comment form button { min-height: 44px; }
+        .description { font-size: 0.94rem; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<a href="{% url 'incident_list' %}" class="btn-secondary" style="display:inline-block;margin-bottom:1rem">← All incidents</a>
+<div class="detail-grid">
+    <div class="card detail-card">
+        <h1>{{ incident.ticket_key }}</h1>
+        <h2 class="detail-title">{{ incident.title }}</h2>
+        <p class="description">{{ incident.description }}</p>
+
+        <div class="meta-grid">
+            <div><span class="meta-label">Status</span>{{ incident.get_status_display }}</div>
+            <div><span class="meta-label">Priority</span>{{ incident.get_priority_display }}</div>
+            <div><span class="meta-label">Reporter</span>{{ incident.reporter.username|default:"Unknown" }}</div>
+            <div><span class="meta-label">Assignee</span>{{ incident.assignee.username|default:"Unassigned" }}</div>
+            <div><span class="meta-label">Support team</span>{{ incident.support_team.name|default:"Unassigned" }}</div>
+            <div><span class="meta-label">Created</span>{{ incident.created_at|date:"M d, Y H:i" }}</div>
+        </div>
+
+        <div class="section">
+            <h3>Comments</h3>
+            {% for comment in comments %}
+            <div class="comment">
+                <div class="comment-meta">{{ comment.author.username }} · {{ comment.created_at|date:"M d, Y H:i" }}{% if comment.is_internal %} · Internal{% endif %}</div>
+                <p style="white-space:pre-wrap;margin-top:0.35rem">{{ comment.body }}</p>
+            </div>
+            {% empty %}
+            <p style="color:var(--muted);margin-top:0.75rem">No comments yet.</p>
+            {% endfor %}
+
+            <form method="post" action="{% url 'incident_comment' incident.pk %}" style="margin-top:1rem">
+                {% csrf_token %}
+                {{ comment_form.body }}
+                {% if can_manage %}
+                <label class="internal-label" style="margin-top:0.5rem">
+                    {{ comment_form.is_internal }} Internal comment
+                </label>
+                {% endif %}
+                <button type="submit" class="btn" style="margin-top:0.75rem">Add Comment</button>
+            </form>
+        </div>
+    </div>
+
+    {% if can_manage %}
+    <aside class="card">
+        <h3>Manage Incident</h3>
+        <form method="post" action="{% url 'incident_status_update' incident.pk %}" class="manage-form" style="margin-top:0.75rem">
+            {% csrf_token %}
+            <select name="status" class="form-control">
+                {% for value, label in status_choices %}
+                <option value="{{ value }}" {% if incident.status == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="btn">Update Status</button>
+        </form>
+
+        <form method="post" action="{% url 'incident_assign' incident.pk %}" class="manage-form" style="margin-top:1.25rem">
+            {% csrf_token %}
+            <label for="assignee">Assignee</label>
+            <select id="assignee" name="assignee" class="form-control">
+                <option value="">Unassigned</option>
+                {% for assignee in assignees %}
+                <option value="{{ assignee.pk }}" {% if incident.assignee_id == assignee.pk %}selected{% endif %}>{{ assignee.username }}</option>
+                {% endfor %}
+            </select>
+            <label for="support_team">Support team</label>
+            <select id="support_team" name="support_team" class="form-control">
+                <option value="">Unassigned</option>
+                {% for team in support_teams %}
+                <option value="{{ team.pk }}" {% if incident.support_team_id == team.pk %}selected{% endif %}>{{ team.name }}</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="btn">Update Assignment</button>
+        </form>
+    </aside>
+    {% endif %}
+</div>
+{% endblock %}
