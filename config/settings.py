@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
+from config.storage import build_default_storage
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -185,16 +187,14 @@ STATIC_URL = "static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-# Private attachment storage (never served publicly; streamed via authenticated view)
+# Private attachment storage (never served publicly; streamed via authenticated view).
+# Local disk by default; set ATTACHMENT_S3_BUCKET (see config/storage.py) to use a private bucket.
 MEDIA_ROOT = Path(os.getenv("DJANGO_MEDIA_ROOT", str(BASE_DIR / "private_media")))
 MAX_ATTACHMENT_SIZE_MB = _env_int("MAX_ATTACHMENT_SIZE_MB", default=5)
 MAX_ATTACHMENTS_PER_INCIDENT = _env_int("MAX_ATTACHMENTS_PER_INCIDENT", default=10)
 
 STORAGES = {
-    "default": {
-        "BACKEND": "django.core.files.storage.FileSystemStorage",
-        "OPTIONS": {"location": MEDIA_ROOT},
-    },
+    "default": build_default_storage(os.environ),
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },

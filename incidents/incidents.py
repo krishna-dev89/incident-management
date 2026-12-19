@@ -1,3 +1,5 @@
+import logging
+
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, F, Q
@@ -25,6 +27,8 @@ from .sla import (
 
 # Plain status changes only. Resolving, closing and reopening carry extra data
 # (notes, reasons, timestamps) and must go through their own functions below.
+logger = logging.getLogger(__name__)
+
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     Status.NEW: {Status.TRIAGED, Status.IN_PROGRESS},
     Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER},
@@ -486,24 +490,35 @@ def add_attachment(
         existing_count=existing_count,
     )
 
-    with transaction.atomic():
-        attachment = IncidentAttachment.objects.create(
-            incident=incident,
-            uploaded_by=uploaded_by,
-            file=uploaded_file,
-            original_filename=clean_name,
-            content_type=content_type,
-            file_size=uploaded_file.size,
-            is_internal=is_internal,
-        )
-        AuditLog.objects.create(
-            incident=incident,
-            actor=uploaded_by,
-            field_name="internal_attachment" if is_internal else "attachment",
-            old_value="",
-            new_value=f"Uploaded {clean_name} ({attachment.file_size_display})",
-            is_internal=is_internal,
-        )
+    stored_name = None
+    try:
+        with transaction.atomic():
+            attachment = IncidentAttachment.objects.create(
+                incident=incident,
+                uploaded_by=uploaded_by,
+                file=uploaded_file,
+                original_filename=clean_name,
+                content_type=content_type,
+                file_size=uploaded_file.size,
+                is_internal=is_internal,
+            )
+            stored_name = attachment.file.name
+            AuditLog.objects.create(
+                incident=incident,
+                actor=uploaded_by,
+                field_name="internal_attachment" if is_internal else "attachment",
+                old_value="",
+                new_value=f"Uploaded {clean_name} ({attachment.file_size_display})",
+                is_internal=is_internal,
+            )
+    except Exception:
+        # The database rolled back, so don't leave an unreferenced file in storage.
+        if stored_name:
+            try:
+                IncidentAttachment._meta.get_field("file").storage.delete(stored_name)
+            except Exception:
+                logger.exception("Could not remove orphaned attachment file %s", stored_name)
+        raise
     return attachment
 
 
@@ -522,4 +537,11 @@ def delete_attachment(attachment: IncidentAttachment, *, actor=None) -> None:
             new_value="Removed",
             is_internal=is_internal,
         )
-    transaction.on_commit(lambda: file_field.delete(save=False))
+    def remove_stored_file():
+        # The record is already gone, so a storage outage must not turn into an error page.
+        try:
+            file_field.delete(save=False)
+        except Exception:
+            logger.exception("Could not remove attachment file %s from storage", file_field.name)
+
+    transaction.on_commit(remove_stored_file)
