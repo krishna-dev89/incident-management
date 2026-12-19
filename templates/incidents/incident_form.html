@@ -1,37 +1,70 @@
 {% extends "base.html" %}
 
-{% block title %}New Incident — IT Service Desk{% endblock %}
-
-{% block extra_css %}
-<style>
-    .form-shell { max-width: 720px; padding: 1.8rem; }
-    .form-shell h1 { margin: 0.15rem 0 1.25rem; font-family: Georgia, "Times New Roman", serif; }
-    .form-grid { display: grid; gap: 1rem; }
-    .form-control { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem; }
-    label { display: block; margin-bottom: 0.35rem; font-size: 0.88rem; font-weight: 600; }
-    .form-actions { display: flex; gap: 0.75rem; }
-    .btn-secondary { background: #e2e8f0; color: var(--text); padding: 0.55rem 1.1rem; border-radius: 6px; text-decoration: none; }
-    .errorlist { color: #b91c1c; margin-bottom: 0.5rem; list-style: none; }
-    @media (max-width: 760px) {
-        .form-shell { max-width: none; padding: 1.1rem; }
-        .form-shell h1 { font-size: 1.45rem; }
-        .form-control { min-height: 44px; }
-        textarea.form-control { min-height: 120px; }
-        .form-actions { display: grid; grid-template-columns: 1fr 1fr; }
-        .form-actions .btn, .form-actions .btn-secondary { width: 100%; min-height: 44px; justify-content: center; }
-    }
-</style>
-{% endblock %}
+{% block title %}{% if mode == 'edit' %}Edit {{ incident.ticket_key }}{% else %}New Incident{% endif %} — IT Service Desk{% endblock %}
 
 {% block content %}
 <div class="card form-shell">
-    <h1 style="margin-bottom: 1.25rem;">New Incident</h1>
-    <form method="post" class="form-grid">
+    <div style="margin-bottom:1.25rem;">
+        <div class="eyebrow">{% if mode == 'edit' %}Update Ticket{% else %}Report Issue{% endif %}</div>
+        <h1 class="page-title">{% if mode == 'edit' %}Edit {{ incident.ticket_key }}{% else %}New Incident{% endif %}</h1>
+        <p class="page-subtitle">
+            {% if mode == 'edit' %}Update incident details. Changes are recorded in the audit trail.{% else %}Selecting a service automatically routes the ticket to the right support team and least-loaded agent.{% endif %}
+        </p>
+    </div>
+
+    <form method="post" enctype="multipart/form-data">
         {% csrf_token %}
-        {{ form.as_p }}
+
+        {% if form.non_field_errors %}
+        <div class="alert-inline">{{ form.non_field_errors }}</div>
+        {% endif %}
+
+        <div class="form-group">
+            <label class="form-label" for="{{ form.title.id_for_label }}">Title</label>
+            {{ form.title }}
+            {{ form.title.errors }}
+        </div>
+
+        <div class="form-row-2">
+            <div class="form-group">
+                <label class="form-label" for="{{ form.service.id_for_label }}">Service</label>
+                {{ form.service }}
+                {{ form.service.errors }}
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="{{ form.priority.id_for_label }}">Priority</label>
+                {{ form.priority }}
+                {{ form.priority.errors }}
+                <span class="form-help">SLA target: Critical 15m/4h · High 1h/8h · Medium 4h/24h · Low 8h/72h</span>
+            </div>
+        </div>
+
+        {% if form.support_team %}
+        <div class="form-group">
+            <label class="form-label" for="{{ form.support_team.id_for_label }}">Support team (optional)</label>
+            {{ form.support_team }}
+            {{ form.support_team.errors }}
+            <span class="form-help">Leave blank to auto-route based on the selected service.</span>
+        </div>
+        {% endif %}
+
+        <div class="form-group">
+            <label class="form-label" for="{{ form.description.id_for_label }}">Description</label>
+            {{ form.description }}
+            {{ form.description.errors }}
+        </div>
+
+        {% if mode == 'create' %}
+        <div class="form-group">
+            <label class="form-label" for="initial_attachment">Attachment (optional)</label>
+            <input type="file" id="initial_attachment" name="initial_attachment" class="form-control" data-max-mb="5">
+            <span class="form-help" data-file-feedback>PNG, JPG, GIF, WEBP, PDF, TXT, LOG, CSV, JSON, ZIP, Office docs (max 5 MB).</span>
+        </div>
+        {% endif %}
+
         <div class="form-actions">
-            <button type="submit" class="btn">Create Incident</button>
-            <a href="{% url 'incident_list' %}" class="btn-secondary">Cancel</a>
+            <button type="submit" class="btn">{% if mode == 'edit' %}Save Changes{% else %}Create Incident{% endif %}</button>
+            <a href="{% if mode == 'edit' %}{% url 'incident_detail' incident.pk %}{% else %}{% url 'incident_list' %}{% endif %}" class="btn-secondary">Cancel</a>
         </div>
     </form>
 </div>

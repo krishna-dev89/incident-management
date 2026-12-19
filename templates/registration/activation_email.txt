@@ -1,0 +1,8 @@
+Hello {{ user.first_name|default:user.username }},
+
+Thank you for registering with IT Service Desk.
+
+Please activate your account by opening the link below:
+{{ activation_url }}
+
+If you did not create this account, you can safely ignore this message.

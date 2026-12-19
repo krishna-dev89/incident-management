@@ -1,31 +1,34 @@
-"""
-URL configuration for config project.
+"""URL configuration for config project."""
 
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/6.1/topics/http/urls/
-Examples:
-Function views
-    1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path('', views.home, name='home')
-Class-based views
-    1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
-Including another URLconf
-    1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
-"""
-from django.http import HttpResponse
+import logging
+
+from django.db import connection
+from django.http import JsonResponse
 from django.urls import include, path
 
 from .admin import service_desk_admin_site
 
+logger = logging.getLogger(__name__)
+
 
 def health(request):
-    return HttpResponse("OK")
+    """Health check endpoint verifying web process and database connectivity."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception:
+        logger.exception("Health check database connectivity failure")
+        return JsonResponse(
+            {"status": "error", "database": "unreachable"},
+            status=503,
+        )
+
+    return JsonResponse({"status": "ok", "database": "ok"})
 
 
 urlpatterns = [
-    path("healthz/", health),
+    path("healthz/", health, name="healthz"),
     path("admin/", service_desk_admin_site.urls),
     path("accounts/", include("accounts.urls")),
     path("accounts/", include("django.contrib.auth.urls")),

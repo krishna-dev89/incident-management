@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block title %}Resend Activation — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="card auth-card">
+        <div class="auth-brand"><span class="brand-mark">SD</span><span>IT Service Desk</span></div>
+        <h1>Resend Activation Link</h1>
+        <p>Enter the email address used during registration and we will send a new activation link if the account is still pending verification.</p>
+        <form method="post">
+            {% csrf_token %}
+            <div class="form-group">
+                <label class="form-label" for="{{ form.email.id_for_label }}">Email address</label>
+                {{ form.email }}
+                {{ form.email.errors }}
+            </div>
+            <button type="submit" class="btn btn-block">Send Activation Link</button>
+        </form>
+        <div class="auth-links" style="justify-content:center;">
+            <a href="{% url 'login' %}">Back to Sign In</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

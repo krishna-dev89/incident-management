@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+
+{% block title %}Teams &amp; Workload — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <div class="eyebrow">Support Operations</div>
+        <h1 class="page-title">Teams &amp; Agent Workload</h1>
+        <p class="page-subtitle">Service-based routing rules and live ticket capacity across support teams.</p>
+    </div>
+    {% if is_admin_user %}
+    <div class="header-actions">
+        <a href="/admin/accounts/supportteam/" class="btn-secondary">Manage Teams</a>
+        <a href="/admin/incidents/service/" class="btn-secondary">Manage Services</a>
+    </div>
+    {% endif %}
+</div>
+
+<section class="dashboard-grid-2">
+    {% for row in team_performance %}
+    <div class="card">
+        <div class="card-title-row">
+            <div>
+                <h2 class="card-title">{{ row.team.name }}</h2>
+                <span class="card-meta">{{ row.team.description|default:"Support team" }}</span>
+            </div>
+            <span class="pill {% if row.breached %}sla-breached{% else %}sla-on-track{% endif %}">{{ row.compliance_pct }}% SLA</span>
+        </div>
+        <div class="kpi-grid kpi-grid-4" style="margin-bottom:0;">
+            <div><span class="meta-label">Open</span><strong>{{ row.open_count }}</strong></div>
+            <div><span class="meta-label">Unassigned</span><strong>{{ row.unassigned }}</strong></div>
+            <div><span class="meta-label">Critical</span><strong>{{ row.critical }}</strong></div>
+            <div><span class="meta-label">Members</span><strong>{{ row.agent_count }}</strong></div>
+        </div>
+    </div>
+    {% empty %}
+    <div class="card"><p class="card-meta">No support teams assigned to your scope.</p></div>
+    {% endfor %}
+</section>
+
+<section class="card" style="padding:1.25rem 0 0;margin-bottom:1.15rem;">
+    <div style="padding:0 1.25rem 0.75rem;">
+        <h2 class="card-title">Agent Capacity &amp; Active Load</h2>
+    </div>
+    <div class="table-wrap">
+        <table class="responsive-table">
+            <thead>
+                <tr>
+                    <th>Agent</th>
+                    <th>Role</th>
+                    <th>Team</th>
+                    <th>Open</th>
+                    <th>In Progress</th>
+                    <th>Pending User</th>
+                    <th>Load</th>
+                    <th>Resolved</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in agent_workload %}
+                <tr>
+                    <td data-label="Agent"><strong>{{ row.agent.username }}</strong></td>
+                    <td data-label="Role">{{ row.agent.get_role_display }}</td>
+                    <td data-label="Team">{{ row.agent.support_team.name|default:"—" }}</td>
+                    <td data-label="Open">{{ row.open_count }} / {{ row.capacity }}</td>
+                    <td data-label="In Progress">{{ row.in_progress }}</td>
+                    <td data-label="Pending">{{ row.pending_user }}</td>
+                    <td data-label="Load" style="min-width:170px;">
+                        <div style="display:flex;align-items:center;gap:0.5rem;">
+                            <div class="bar-track" style="flex:1;"><div class="bar-fill {% if row.load_pct >= 90 %}danger{% elif row.load_pct >= 65 %}warn{% endif %}" style="width:{{ row.load_pct }}%;"></div></div>
+                            <span class="pill {{ row.load_css }}">{{ row.load_pct }}%</span>
+                        </div>
+                    </td>
+                    <td data-label="Resolved">{{ row.resolved_total }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8" class="empty-state">No active staff members found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="card" style="padding:1.25rem 0 0;">
+    <div style="padding:0 1.25rem 0.75rem;">
+        <h2 class="card-title">Service Routing Matrix</h2>
+        <span class="card-meta">New incidents are automatically routed to the default team and its least-loaded active agent.</span>
+    </div>
+    <div class="table-wrap">
+        <table class="responsive-table">
+            <thead>
+                <tr>
+                    <th>Service</th>
+                    <th>Default Support Team</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for svc in services %}
+                <tr>
+                    <td data-label="Service"><strong>{{ svc.name }}</strong></td>
+                    <td data-label="Default Team">{{ svc.default_support_team.name|default:"Help Desk (Fallback)" }}</td>
+                    <td data-label="Description">{{ svc.description }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

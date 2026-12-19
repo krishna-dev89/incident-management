@@ -1,0 +1,5 @@
+{{ headline }}
+
+{% for line in summary_lines %}- {{ line }}
+{% endfor %}
+View incident: {{ incident_url }}

@@ -27,6 +27,7 @@ class ServiceDeskAdminSite(AdminSite):
     site_header = "IT Service Desk Administration"
     site_title = "IT Service Desk Admin"
     index_title = "Administration"
+    index_template = None
 
     def has_permission(self, request):
         user = request.user

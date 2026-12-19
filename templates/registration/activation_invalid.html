@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block title %}Invalid Activation Link — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="card auth-card">
+        <div class="auth-brand"><span class="brand-mark">SD</span><span>IT Service Desk</span></div>
+        <h1>Activation Link Invalid</h1>
+        <p>This activation link is invalid, expired, or has already been used. If your account is not yet activated, you can request a fresh link below.</p>
+        <a href="{% url 'resend_activation' %}" class="btn btn-block">Request New Activation Link</a>
+        <div class="auth-links" style="justify-content:center;">
+            <a href="{% url 'login' %}">Return to Sign In</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

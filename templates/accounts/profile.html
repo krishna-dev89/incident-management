@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}Account Profile — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="card form-shell">
+    <div style="display:flex;justify-content:space-between;align-items:start;gap:1rem;flex-wrap:wrap;margin-bottom:1.25rem;">
+        <div>
+            <div class="eyebrow">Account Settings</div>
+            <h1 class="page-title">{{ user.username }}</h1>
+            <p class="page-subtitle">Manage your profile information and session security.</p>
+        </div>
+        <div class="badge-row">
+            <span class="pill status-NEW">{{ user.get_role_display }}</span>
+            {% if user.support_team %}<span class="pill sla-on-track">{{ user.support_team.name }}</span>{% endif %}
+            {% if user.email_verified %}<span class="pill sla-met">Email verified</span>{% else %}<span class="pill sla-at-risk">Pending verification</span>{% endif %}
+        </div>
+    </div>
+
+    <form method="post">
+        {% csrf_token %}
+        {% if form.non_field_errors %}
+        <div class="alert-inline">{{ form.non_field_errors }}</div>
+        {% endif %}
+        <div class="form-row-2">
+            <div class="form-group">
+                <label class="form-label" for="{{ form.first_name.id_for_label }}">First name</label>
+                {{ form.first_name }}
+                {{ form.first_name.errors }}
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="{{ form.last_name.id_for_label }}">Last name</label>
+                {{ form.last_name }}
+                {{ form.last_name.errors }}
+            </div>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="{{ form.email.id_for_label }}">Email</label>
+            {{ form.email }}
+            {{ form.email.errors }}
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="{{ form.job_title.id_for_label }}">Job title</label>
+            {{ form.job_title }}
+            {{ form.job_title.errors }}
+        </div>
+        <div class="form-actions">
+            <button type="submit" class="btn">Save Profile</button>
+            <a href="{% url 'password_change' %}" class="btn-secondary">Change Password</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

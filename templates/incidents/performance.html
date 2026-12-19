@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+
+{% block title %}Performance Analytics — IT Service Desk{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <div class="eyebrow">PostgreSQL Aggregation Analytics</div>
+        <h1 class="page-title">Performance &amp; SLA Dashboard</h1>
+        <p class="page-subtitle">Throughput, acknowledgment time, resolution SLA compliance, and team workload over the last {{ days }} days.</p>
+    </div>
+    <div class="header-actions">
+        {% for opt in day_options %}
+        <a href="?days={{ opt }}" class="{% if days == opt %}btn{% else %}btn-secondary{% endif %} btn-sm">{{ opt }}d</a>
+        {% endfor %}
+    </div>
+</div>
+
+<section class="kpi-grid kpi-grid-4">
+    <div class="kpi-card accent-primary">
+        <span class="kpi-label">Created ({{ days }}d)</span>
+        <strong class="kpi-value">{{ summary.total_count }}</strong>
+        <span class="kpi-sub">{{ summary.open_count }} still open</span>
+    </div>
+    <div class="kpi-card accent-gold">
+        <span class="kpi-label">SLA Compliance</span>
+        <strong class="kpi-value">{{ sla_summary.compliance_rate }}%</strong>
+        <span class="kpi-sub">{{ sla_summary.met }} met · {{ sla_summary.missed }} missed</span>
+    </div>
+    <div class="kpi-card accent-info">
+        <span class="kpi-label">Avg Acknowledgment</span>
+        <strong class="kpi-value">{% if summary.avg_ack_minutes is not None %}{{ summary.avg_ack_minutes }}m{% else %}—{% endif %}</strong>
+        <span class="kpi-sub">Mean time to first response</span>
+    </div>
+    <div class="kpi-card accent-danger">
+        <span class="kpi-label">Avg Resolution (MTTR)</span>
+        <strong class="kpi-value">{% if summary.avg_resolution_minutes is not None %}{{ summary.avg_resolution_minutes }}m{% else %}—{% endif %}</strong>
+        <span class="kpi-sub">{{ summary.breached_active }} active SLA breach{{ summary.breached_active|pluralize:"es" }}</span>
+    </div>
+</section>
+
+<section class="dashboard-grid">
+    <div class="card">
+        <div class="card-title-row">
+            <div>
+                <h2 class="card-title">Daily Volume Trend</h2>
+                <span class="card-meta">Created vs resolved incidents</span>
+            </div>
+            <div class="chart-legend">
+                <span><span class="legend-dot" style="background:var(--nav);"></span>Created</span>
+                <span><span class="legend-dot" style="background:var(--primary);"></span>Resolved</span>
+            </div>
+        </div>
+        <div class="volume-bars {% if volume_series|length > 14 %}cols-30{% endif %}">
+            {% for point in volume_series %}
+            <div class="volume-col" data-tooltip="{{ point.label }} · Created: {{ point.created }} · Resolved: {{ point.resolved }}">
+                <div class="volume-pair">
+                    <div class="vbar vbar-created" style="height: {{ point.created_pct }}%;"></div>
+                    <div class="vbar vbar-resolved" style="height: {{ point.resolved_pct }}%;"></div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Priority SLA Compliance</h2>
+            <span class="card-meta">Last {{ days }}d</span>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Priority</th>
+                        <th>Vol</th>
+                        <th>Breached</th>
+                        <th>SLA %</th>
+                        <th>Avg Ack</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in priority_sla %}
+                    <tr>
+                        <td><span class="pill priority-{{ row.priority }}">{{ row.label }}</span></td>
+                        <td>{{ row.total }}</td>
+                        <td>{% if row.breached_count %}<strong style="color:var(--danger);">{{ row.breached_count }}</strong>{% else %}0{% endif %}</td>
+                        <td><strong>{{ row.compliance_pct }}%</strong></td>
+                        <td>{% if row.avg_ack_minutes is not None %}{{ row.avg_ack_minutes }}m{% else %}—{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+<section class="dashboard-grid-2">
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Service Distribution</h2>
+            <span class="card-meta">Volume &amp; open backlog</span>
+        </div>
+        {% if service_distribution %}
+        <div class="dist-list">
+            {% for svc in service_distribution %}
+            <div class="dist-row">
+                <div class="dist-head">
+                    <span class="dist-name">{{ svc.name }}</span>
+                    <span class="dist-count">{{ svc.total }} total · {{ svc.open_count }} open</span>
+                </div>
+                <div class="bar-track"><div class="bar-fill" style="width:{{ svc.bar_pct }}%;"></div></div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="card-meta">No incident volume recorded in this timeframe.</p>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Priority &amp; Status Mix</h2>
+            <span class="card-meta">Last {{ days }}d</span>
+        </div>
+        <div class="dist-list">
+            {% for p in priority_distribution %}
+            <div class="dist-row">
+                <div class="dist-head">
+                    <span class="pill priority-{{ p.priority }}">{{ p.label }}</span>
+                    <span class="dist-count">{{ p.count }} ({{ p.percent }}%)</span>
+                </div>
+                <div class="bar-track"><div class="bar-fill {% if p.priority == 'CRITICAL' %}danger{% elif p.priority == 'HIGH' %}warn{% elif p.priority == 'MEDIUM' %}info{% else %}slate{% endif %}" style="width:{{ p.percent }}%;"></div></div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+
+<section class="card" style="padding:1.25rem 0 0;margin-bottom:1.15rem;">
+    <div style="padding:0 1.25rem 0.75rem;">
+        <h2 class="card-title">Support Team Performance</h2>
+    </div>
+    <div class="table-wrap">
+        <table class="responsive-table">
+            <thead>
+                <tr>
+                    <th>Team</th>
+                    <th>Staff</th>
+                    <th>Total</th>
+                    <th>Open</th>
+                    <th>Unassigned</th>
+                    <th>Resolved</th>
+                    <th>Breached</th>
+                    <th>SLA %</th>
+                    <th>Avg MTTR</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in team_performance %}
+                <tr>
+                    <td data-label="Team"><strong>{{ row.team.name }}</strong></td>
+                    <td data-label="Staff">{{ row.agent_count }}</td>
+                    <td data-label="Total">{{ row.total }}</td>
+                    <td data-label="Open">{{ row.open_count }}</td>
+                    <td data-label="Unassigned">{{ row.unassigned }}</td>
+                    <td data-label="Resolved">{{ row.resolved }}</td>
+                    <td data-label="Breached">{% if row.breached %}<strong style="color:var(--danger);">{{ row.breached }}</strong>{% else %}0{% endif %}</td>
+                    <td data-label="SLA %"><strong>{{ row.compliance_pct }}%</strong></td>
+                    <td data-label="Avg MTTR">{% if row.avg_resolution_minutes is not None %}{{ row.avg_resolution_minutes }}m{% else %}—{% endif %}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="9" class="empty-state">No support teams found in your scope.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="card" style="padding:1.25rem 0 0;">
+    <div style="padding:0 1.25rem 0.75rem;">
+        <h2 class="card-title">Agent Workload Snapshot</h2>
+    </div>
+    <div class="table-wrap">
+        <table class="responsive-table">
+            <thead>
+                <tr>
+                    <th>Agent</th>
+                    <th>Team</th>
+                    <th>Open / Cap</th>
+                    <th>Utilization</th>
+                    <th>Critical</th>
+                    <th>Breached</th>
+                    <th>Resolved</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in agent_workload %}
+                <tr>
+                    <td data-label="Agent"><strong>{{ row.agent.username }}</strong></td>
+                    <td data-label="Team">{{ row.agent.support_team.name|default:"—" }}</td>
+                    <td data-label="Open / Cap">{{ row.open_count }} / {{ row.capacity }}</td>
+                    <td data-label="Utilization" style="min-width:160px;">
+                        <div style="display:flex;align-items:center;gap:0.5rem;">
+                            <div class="bar-track" style="flex:1;"><div class="bar-fill {% if row.load_pct >= 90 %}danger{% elif row.load_pct >= 65 %}warn{% endif %}" style="width:{{ row.load_pct }}%;"></div></div>
+                            <span class="pill {{ row.load_css }}">{{ row.load_label }}</span>
+                        </div>
+                    </td>
+                    <td data-label="Critical">{{ row.critical }}</td>
+                    <td data-label="Breached">{% if row.breached %}<strong style="color:var(--danger);">{{ row.breached }}</strong>{% else %}0{% endif %}</td>
+                    <td data-label="Resolved">{{ row.resolved_total }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="7" class="empty-state">No active agents found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

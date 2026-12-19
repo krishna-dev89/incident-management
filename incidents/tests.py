@@ -1,191 +1,494 @@
-from django.test import TestCase
+import shutil
+import tempfile
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.core import mail
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.models import Role, SupportTeam, User
-from .models import Incident, Status
+from .incidents import (
+    change_incident_status,
+    close_incident,
+    create_incident,
+    reopen_incident,
+    resolve_incident,
+)
+from .models import (
+    EscalationEvent,
+    EscalationRule,
+    EscalationTrigger,
+    Incident,
+    IncidentAttachment,
+    NotificationLog,
+    NotificationStatus,
+    Priority,
+    Service,
+    Status,
+)
+from .sla import escalate_incident, evaluate_escalations, get_sla_status
+
+TEMP_MEDIA = tempfile.mkdtemp(prefix="sd_test_media_")
 
 
-class IncidentWorkflowTests(TestCase):
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class IncidentEnterpriseWorkflowTests(TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(TEMP_MEDIA, ignore_errors=True)
+
     def setUp(self):
-        self.reporter = User.objects.create_user(username="reporter", password="password")
-        self.agent = User.objects.create_user(username="agent", password="password", role=Role.AGENT)
+        self.team_a = SupportTeam.objects.get_or_create(name="Help Desk", defaults={"is_active": True})[0]
+        self.team_b = SupportTeam.objects.get_or_create(name="Security Team", defaults={"is_active": True})[0]
+        self.service_a = Service.objects.get_or_create(
+            slug="test-endpoint",
+            defaults={"name": "Test Endpoint", "default_support_team": self.team_a, "is_active": True},
+        )[0]
+        self.service_b = Service.objects.get_or_create(
+            slug="test-secops",
+            defaults={"name": "Test SecOps", "default_support_team": self.team_b, "is_active": True},
+        )[0]
 
-    def test_end_user_sees_only_own_incidents(self):
-        own = Incident.objects.create(title="Own", description="Own issue", reporter=self.reporter)
-        Incident.objects.create(title="Other", description="Other issue", reporter=self.agent)
-
-        self.client.force_login(self.reporter)
-        response = self.client.get(reverse("incident_list"))
-
-        self.assertContains(response, own.ticket_key)
-        self.assertNotContains(response, "Other")
-
-    def test_create_incident_generates_ticket_key(self):
-        self.client.force_login(self.reporter)
-        response = self.client.post(reverse("incident_create"), {
-            "title": "Printer problem",
-            "description": "The printer is offline",
-            "priority": "MEDIUM",
-        })
-
-        incident = Incident.objects.get(title="Printer problem")
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
-        self.assertTrue(incident.ticket_key.startswith("INC-"))
-        self.assertEqual(incident.reporter, self.reporter)
-
-    def test_agent_can_change_status(self):
-        incident = Incident.objects.create(title="Ticket", description="Description", reporter=self.reporter)
-        self.client.force_login(self.agent)
-
-        response = self.client.post(reverse("incident_status_update", args=[incident.pk]), {
-            "status": Status.TRIAGED,
-        })
-
-        incident.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
-        self.assertEqual(incident.status, Status.TRIAGED)
-
-    def test_create_form_lists_active_support_team(self):
-        team = SupportTeam.objects.create(name="Network Team", is_active=True)
-        SupportTeam.objects.create(name="Inactive Team", is_active=False)
-        self.client.force_login(self.reporter)
-
-        response = self.client.get(reverse("incident_create"))
-
-        self.assertContains(response, team.name)
-        self.assertNotContains(response, "Inactive Team")
-
-    def test_team_lead_sees_all_incidents_and_can_manage_them(self):
-        own = Incident.objects.create(title="User ticket", description="Own issue", reporter=self.reporter)
-        Incident.objects.create(title="Another ticket", description="Another issue", reporter=self.agent)
-        team_lead = User.objects.create_user(username="lead", password="password", role=Role.TEAM_LEAD)
-        self.client.force_login(team_lead)
-
-        response = self.client.get(reverse("incident_list"))
-        self.assertContains(response, "User ticket")
-        self.assertContains(response, "Another ticket")
-
-        response = self.client.post(reverse("incident_status_update", args=[own.pk]), {"status": Status.TRIAGED})
-        own.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[own.pk]))
-        self.assertEqual(own.status, Status.TRIAGED)
-
-    def test_end_user_cannot_change_status_or_assign(self):
-        incident = Incident.objects.create(title="Private ticket", description="Issue", reporter=self.reporter)
-        self.client.force_login(self.reporter)
-
-        status_response = self.client.post(reverse("incident_status_update", args=[incident.pk]), {"status": Status.CLOSED})
-        assign_response = self.client.post(reverse("incident_assign", args=[incident.pk]), {"assignee": self.agent.pk})
-
-        incident.refresh_from_db()
-        self.assertRedirects(status_response, reverse("incident_detail", args=[incident.pk]))
-        self.assertRedirects(assign_response, reverse("incident_detail", args=[incident.pk]))
-        self.assertEqual(incident.status, Status.NEW)
-        self.assertIsNone(incident.assignee)
-
-    def test_agent_assignment_and_comment_workflow(self):
-        incident = Incident.objects.create(title="Assigned ticket", description="Issue", reporter=self.reporter)
-        team = SupportTeam.objects.create(name="QA Help Desk", is_active=True)
-        self.agent.support_team = team
-        self.agent.save()
-        self.client.force_login(self.agent)
-
-        assign_response = self.client.post(reverse("incident_assign", args=[incident.pk]), {
-            "assignee": self.agent.pk,
-            "support_team": team.pk,
-        })
-        comment_response = self.client.post(reverse("incident_comment", args=[incident.pk]), {
-            "body": "Investigating the issue.",
-            "is_internal": "on",
-        })
-
-        incident.refresh_from_db()
-        self.assertRedirects(assign_response, reverse("incident_detail", args=[incident.pk]))
-        self.assertRedirects(comment_response, reverse("incident_detail", args=[incident.pk]))
-        self.assertEqual(incident.status, Status.TRIAGED)
-        self.assertEqual(incident.assignee, self.agent)
-        self.assertEqual(incident.support_team, team)
-        self.assertEqual(incident.comments.filter(body="Investigating the issue.", is_internal=True).count(), 1)
-
-    def test_end_user_cannot_create_duplicate_status_change_from_resolved(self):
-        incident = Incident.objects.create(title="Closed flow", description="Issue", reporter=self.reporter, status=Status.RESOLVED)
-        self.client.force_login(self.agent)
-
-        response = self.client.post(reverse("incident_status_update", args=[incident.pk]), {"status": Status.NEW})
-
-        incident.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
-        self.assertEqual(incident.status, Status.RESOLVED)
-
-    def test_agent_can_resolve_incident_with_note(self):
-        incident = Incident.objects.create(
-            title="Printer issue",
-            description="Printer is offline",
-            reporter=self.reporter,
-            status=Status.IN_PROGRESS,
+        self.reporter = User.objects.create_user(
+            username="reporter", email="reporter@example.com", password="password", role=Role.END_USER
         )
-        self.client.force_login(self.agent)
+        self.other_user = User.objects.create_user(
+            username="otheruser", email="other@example.com", password="password", role=Role.END_USER
+        )
+        self.agent_a1 = User.objects.create_user(
+            username="agent_a1",
+            email="agent_a1@example.com",
+            password="password",
+            role=Role.AGENT,
+            support_team=self.team_a,
+        )
+        self.agent_a2 = User.objects.create_user(
+            username="agent_a2",
+            email="agent_a2@example.com",
+            password="password",
+            role=Role.AGENT,
+            support_team=self.team_a,
+        )
+        self.lead_a = User.objects.create_user(
+            username="lead_a",
+            email="lead_a@example.com",
+            password="password",
+            role=Role.TEAM_LEAD,
+            support_team=self.team_a,
+        )
+        self.agent_b = User.objects.create_user(
+            username="agent_b",
+            email="agent_b@example.com",
+            password="password",
+            role=Role.AGENT,
+            support_team=self.team_b,
+        )
+        self.admin = User.objects.create_user(
+            username="admin_user",
+            email="admin@example.com",
+            password="password",
+            role=Role.ADMIN,
+        )
 
-        response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
-            "resolution_note": "Restarted the print spooler and verified all test jobs.",
-        })
+    def test_end_user_sees_only_own_incidents_and_cannot_open_others(self):
+        own = Incident.objects.create(title="Own issue", description="Mine", reporter=self.reporter)
+        other = Incident.objects.create(title="Secret issue", description="Not mine", reporter=self.other_user)
 
-        incident.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
+        self.client.force_login(self.reporter)
+        list_resp = self.client.get(reverse("incident_list"))
+        self.assertContains(list_resp, own.ticket_key)
+        self.assertNotContains(list_resp, "Secret issue")
+
+        detail_resp = self.client.get(reverse("incident_detail", args=[other.pk]))
+        self.assertEqual(detail_resp.status_code, 404)
+
+    def test_team_and_assignment_permission_isolation(self):
+        inc_a1 = Incident.objects.create(
+            title="Team A Ticket 1",
+            description="Assigned to A1",
+            reporter=self.reporter,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+        inc_b = Incident.objects.create(
+            title="Team B Ticket",
+            description="Security incident",
+            reporter=self.other_user,
+            support_team=self.team_b,
+            assignee=self.agent_b,
+        )
+
+        # Agent A2 cannot view Team B incident
+        self.client.force_login(self.agent_a2)
+        self.assertEqual(self.client.get(reverse("incident_detail", args=[inc_b.pk])).status_code, 404)
+
+        # Agent A2 cannot mutate Agent A1's assigned incident
+        resp = self.client.post(
+            reverse("incident_status_update", args=[inc_a1.pk]),
+            {"status": Status.IN_PROGRESS},
+        )
+        inc_a1.refresh_from_db()
+        self.assertRedirects(resp, reverse("incident_detail", args=[inc_a1.pk]))
+        self.assertEqual(inc_a1.status, Status.NEW)
+
+        # Team Lead A cannot view Team B incident, but CAN reassign Team A ticket from A1 -> A2
+        self.client.force_login(self.lead_a)
+        self.assertEqual(self.client.get(reverse("incident_detail", args=[inc_b.pk])).status_code, 404)
+        reassign_resp = self.client.post(
+            reverse("incident_assign", args=[inc_a1.pk]),
+            {"support_team": self.team_a.pk, "assignee": self.agent_a2.pk},
+        )
+        inc_a1.refresh_from_db()
+        self.assertRedirects(reassign_resp, reverse("incident_detail", args=[inc_a1.pk]))
+        self.assertEqual(inc_a1.assignee, self.agent_a2)
+        self.assertEqual(inc_a1.status, Status.TRIAGED)
+
+        # Admin can access and manage Team B incident
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse("incident_detail", args=[inc_b.pk])).status_code, 200)
+
+    def test_auto_routing_and_least_loaded_agent_assignment(self):
+        # Give agent_a1 two open tickets so agent_a2 is least loaded
+        Incident.objects.create(title="Load 1", description="d", reporter=self.reporter, support_team=self.team_a, assignee=self.agent_a1)
+        Incident.objects.create(title="Load 2", description="d", reporter=self.reporter, support_team=self.team_a, assignee=self.agent_a1)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            incident = create_incident(
+                reporter=self.reporter,
+                title="Keyboard broken",
+                description="Space bar stuck",
+                priority=Priority.MEDIUM,
+                service=self.service_a,
+            )
+
+        self.assertTrue(incident.ticket_key.startswith("INC-"))
+        self.assertEqual(incident.support_team, self.team_a)
+        self.assertEqual(incident.assignee, self.agent_a2)
+        self.assertIsNotNone(incident.assigned_at)
+        self.assertIsNotNone(incident.response_due_at)
+        self.assertIsNotNone(incident.resolution_due_at)
+        self.assertTrue(incident.audit_logs.filter(field_name="support_team").exists())
+        self.assertTrue(incident.audit_logs.filter(field_name="assignee").exists())
+
+    def test_status_transition_guards_resolution_closure_and_reopen(self):
+        incident = Incident.objects.create(
+            title="VPN outage",
+            description="Cannot connect",
+            reporter=self.reporter,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+
+        # Cannot close from NEW
+        with self.assertRaises(ValidationError):
+            change_incident_status(incident, Status.CLOSED, actor=self.agent_a1)
+        with self.assertRaises(ValidationError):
+            close_incident(incident, actor=self.agent_a1)
+
+        # Cannot resolve directly from NEW
+        with self.assertRaises(ValidationError):
+            resolve_incident(incident, resolution_note="Fixed", actor=self.agent_a1)
+
+        # Move to TRIAGED -> IN_PROGRESS (auto-acknowledges!)
+        change_incident_status(incident, Status.TRIAGED, actor=self.agent_a1)
+        self.assertIsNotNone(incident.acknowledged_at)
+        change_incident_status(incident, Status.IN_PROGRESS, actor=self.agent_a1)
+
+        # Cannot resolve without note
+        with self.assertRaises(ValidationError):
+            resolve_incident(incident, resolution_note="   ", actor=self.agent_a1)
+        with self.assertRaises(ValidationError):
+            change_incident_status(incident, Status.RESOLVED, actor=self.agent_a1)
+
+        # Resolve with note
+        resolve_incident(incident, resolution_note="Reset gateway tunnel.", actor=self.agent_a1)
         self.assertEqual(incident.status, Status.RESOLVED)
-        self.assertTrue(incident.resolution_note)
         self.assertIsNotNone(incident.resolved_at)
 
-    def test_resolve_requires_resolution_note(self):
-        incident = Incident.objects.create(
-            title="Printer issue",
-            description="Printer is offline",
-            reporter=self.reporter,
-            status=Status.IN_PROGRESS,
-        )
-        self.client.force_login(self.agent)
-
-        response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
-            "resolution_note": "   ",
-        })
-
-        incident.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
-        self.assertEqual(incident.status, Status.IN_PROGRESS)
-
-    def test_agent_can_close_resolved_incident(self):
-        incident = Incident.objects.create(
-            title="Printer issue",
-            description="Printer is offline",
-            reporter=self.reporter,
-            status=Status.RESOLVED,
-            resolution_note="Printer spooler restarted.",
-        )
-        self.client.force_login(self.agent)
-
-        response = self.client.post(reverse("incident_close", args=[incident.pk]))
-
-        incident.refresh_from_db()
-        self.assertRedirects(response, reverse("incident_detail", args=[incident.pk]))
+        # Close resolved incident
+        close_incident(incident, actor=self.agent_a1)
         self.assertEqual(incident.status, Status.CLOSED)
         self.assertIsNotNone(incident.closed_at)
 
-    def test_end_user_cannot_resolve_or_close(self):
+        # Reopen closed incident with reason
+        with self.assertRaises(ValidationError):
+            reopen_incident(incident, reason="  ", actor=self.lead_a)
+        reopen_incident(incident, reason="User still experiencing disconnects.", actor=self.lead_a)
+        self.assertEqual(incident.status, Status.IN_PROGRESS)
+        self.assertEqual(incident.reopen_count, 1)
+        self.assertIsNone(incident.closed_at)
+        self.assertIsNotNone(incident.reopened_at)
+
+    def test_end_user_cannot_resolve_close_or_view_internal_notes(self):
         incident = Incident.objects.create(
-            title="Printer issue",
-            description="Printer is offline",
+            title="Printer offline",
+            description="No power",
             reporter=self.reporter,
             status=Status.RESOLVED,
-            resolution_note="Fixed.",
+            resolution_note="Replaced cable",
+            support_team=self.team_a,
+            assignee=self.agent_a1,
         )
+        self.client.force_login(self.agent_a1)
+        self.client.post(
+            reverse("incident_comment", args=[incident.pk]),
+            {"body": "SUPER SECRET INTERNAL NOTE", "is_internal": "on"},
+        )
+
         self.client.force_login(self.reporter)
+        detail = self.client.get(reverse("incident_detail", args=[incident.pk]))
+        self.assertNotContains(detail, "SUPER SECRET INTERNAL NOTE")
 
-        resolve_response = self.client.post(reverse("incident_resolve", args=[incident.pk]), {
-            "resolution_note": "User attempted resolution.",
-        })
-        close_response = self.client.post(reverse("incident_close", args=[incident.pk]))
+        # End user cannot force internal comment
+        self.client.post(
+            reverse("incident_comment", args=[incident.pk]),
+            {"body": "Public user reply", "is_internal": "on"},
+        )
+        self.assertFalse(incident.comments.filter(body="Public user reply", is_internal=True).exists())
+        self.assertTrue(incident.comments.filter(body="Public user reply", is_internal=False).exists())
 
+        # End user cannot resolve or close
+        self.client.post(reverse("incident_resolve", args=[incident.pk]), {"resolution_note": "hijack"})
+        self.client.post(reverse("incident_close", args=[incident.pk]))
         incident.refresh_from_db()
-        self.assertRedirects(resolve_response, reverse("incident_detail", args=[incident.pk]))
-        self.assertRedirects(close_response, reverse("incident_detail", args=[incident.pk]))
         self.assertEqual(incident.status, Status.RESOLVED)
+
+    def test_attachments_validation_permissions_and_internal_hiding(self):
+        incident = Incident.objects.create(
+            title="Attachment test",
+            description="See files",
+            reporter=self.reporter,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+        self.client.force_login(self.agent_a1)
+
+        # Reject dangerous file extensions (including SVG)
+        bad_svg = SimpleUploadedFile("xss.svg", b"<svg onload=alert(1)></svg>", content_type="image/svg+xml")
+        self.client.post(reverse("incident_attachment_upload", args=[incident.pk]), {"file": bad_svg})
+        self.assertEqual(incident.attachments.count(), 0)
+
+        # Reject spoofed PNG magic bytes
+        fake_png = SimpleUploadedFile("fake.png", b"not actually a png", content_type="image/png")
+        self.client.post(reverse("incident_attachment_upload", args=[incident.pk]), {"file": fake_png})
+        self.assertEqual(incident.attachments.count(), 0)
+
+        # Reject oversized file (>5 MB)
+        big_txt = SimpleUploadedFile("huge.txt", b"x" * (5 * 1024 * 1024 + 10), content_type="text/plain")
+        self.client.post(reverse("incident_attachment_upload", args=[incident.pk]), {"file": big_txt})
+        self.assertEqual(incident.attachments.count(), 0)
+
+        # Upload valid public attachment and internal attachment (follow redirect to consume staff flash messages)
+        good_txt = SimpleUploadedFile("error.log", b"ERROR: connection timeout\n", content_type="text/plain")
+        self.client.post(reverse("incident_attachment_upload", args=[incident.pk]), {"file": good_txt}, follow=True)
+        internal_pdf = SimpleUploadedFile("diag.pdf", b"%PDF-1.4\nfake", content_type="application/pdf")
+        self.client.post(
+            reverse("incident_attachment_upload", args=[incident.pk]),
+            {"file": internal_pdf, "is_internal": "on"},
+            follow=True,
+        )
+        self.assertEqual(incident.attachments.count(), 2)
+        self.client.logout()
+
+        pub_att = incident.attachments.get(is_internal=False)
+        int_att = incident.attachments.get(is_internal=True)
+
+        # Reporter can download public attachment with nosniff + attachment disposition
+        self.client.force_login(self.reporter)
+        dl_resp = self.client.get(reverse("incident_attachment_download", args=[incident.pk, pub_att.pk]))
+        self.assertEqual(dl_resp.status_code, 200)
+        self.assertEqual(dl_resp["X-Content-Type-Options"], "nosniff")
+        self.assertIn("attachment", dl_resp["Content-Disposition"])
+        dl_resp.close()
+
+        # Reporter is forbidden from downloading internal attachment
+        int_dl = self.client.get(reverse("incident_attachment_download", args=[incident.pk, int_att.pk]))
+        self.assertEqual(int_dl.status_code, 403)
+
+        # Detail view hides internal attachment from reporter
+        detail = self.client.get(reverse("incident_detail", args=[incident.pk]))
+        self.assertContains(detail, "error.log")
+        self.assertNotContains(detail, "diag.pdf")
+
+        # Team B agent cannot download Team A attachment
+        self.client.force_login(self.agent_b)
+        self.assertEqual(
+            self.client.get(reverse("incident_attachment_download", args=[incident.pk, pub_att.pk])).status_code,
+            404,
+        )
+
+    def test_notifications_sent_for_lifecycle_and_internal_comments_exclude_reporter(self):
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            incident = create_incident(
+                reporter=self.reporter,
+                title="Mail outage",
+                description="Bounce backs",
+                priority=Priority.HIGH,
+                service=self.service_a,
+                assignee=self.agent_a1,
+            )
+        self.assertTrue(NotificationLog.objects.filter(incident=incident, event_type="CREATED", status=NotificationStatus.SENT).exists())
+
+        mail.outbox.clear()
+        self.client.force_login(self.agent_a1)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                reverse("incident_comment", args=[incident.pk]),
+                {"body": "Internal root cause note", "is_internal": "on"},
+            )
+        internal_recipients = [addr for msg in mail.outbox for addr in msg.to]
+        self.assertNotIn(self.reporter.email, internal_recipients)
+        self.assertIn(self.lead_a.email, internal_recipients)
+
+        # Move ticket to IN_PROGRESS before resolving (per lifecycle rule)
+        self.client.post(
+            reverse("incident_status_update", args=[incident.pk]),
+            {"status": Status.IN_PROGRESS},
+        )
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                reverse("incident_resolve", args=[incident.pk]),
+                {"resolution_note": "Cleared stuck SMTP queue."},
+            )
+        resolve_recipients = [addr for msg in mail.outbox for addr in msg.to]
+        self.assertIn(self.reporter.email, resolve_recipients)
+
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("incident_close", args=[incident.pk]))
+        close_recipients = [addr for msg in mail.outbox for addr in msg.to]
+        self.assertIn(self.reporter.email, close_recipients)
+
+    def test_notification_failure_is_logged_and_does_not_crash_workflow(self):
+        incident = Incident.objects.create(
+            title="SMTP down test",
+            description="desc",
+            reporter=self.reporter,
+            status=Status.IN_PROGRESS,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+        with patch("django.core.mail.EmailMultiAlternatives.send", side_effect=RuntimeError("SMTP offline")):
+            with self.captureOnCommitCallbacks(execute=True):
+                resolve_incident(incident, resolution_note="Fixed anyway.", actor=self.agent_a1)
+        incident.refresh_from_db()
+        self.assertEqual(incident.status, Status.RESOLVED)
+        self.assertTrue(
+            NotificationLog.objects.filter(incident=incident, status=NotificationStatus.FAILED).exists()
+        )
+
+    def test_sla_breach_detection_and_idempotent_escalation_rules(self):
+        now = timezone.now()
+        old_created = now - timedelta(hours=10)
+        incident = Incident.objects.create(
+            title="Overdue critical incident",
+            description="Production down",
+            priority=Priority.CRITICAL,
+            reporter=self.reporter,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+        Incident.objects.filter(pk=incident.pk).update(
+            created_at=old_created,
+            response_due_at=old_created + timedelta(minutes=15),
+            resolution_due_at=old_created + timedelta(hours=4),
+        )
+        incident.refresh_from_db()
+
+        sla_info = get_sla_status(incident, now=now)
+        self.assertEqual(sla_info["state"], "BREACHED")
+
+        EscalationRule.objects.get_or_create(
+            name="Test Critical Breach Rule",
+            defaults={
+                "priority": Priority.CRITICAL,
+                "trigger_type": EscalationTrigger.RESPONSE_BREACH,
+                "threshold_minutes": 0,
+                "escalate_to_team_lead": True,
+                "escalate_to_admins": True,
+                "notify_assignee": True,
+                "is_active": True,
+            },
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            first_run = evaluate_escalations(now=now)
+        self.assertGreaterEqual(first_run["escalations_triggered"], 1)
+        incident.refresh_from_db()
+        self.assertTrue(incident.sla_response_breached)
+        self.assertTrue(incident.sla_resolution_breached)
+        self.assertGreaterEqual(incident.escalation_level, 1)
+
+        count_after_first = EscalationEvent.objects.filter(incident=incident).count()
+        # Running again must be idempotent for the same rules
+        evaluate_escalations(now=now)
+        self.assertEqual(EscalationEvent.objects.filter(incident=incident).count(), count_after_first)
+
+        # Manual escalation with priority bump
+        low_inc = Incident.objects.create(
+            title="Manual esc",
+            description="Needs urgent eyes",
+            priority=Priority.MEDIUM,
+            reporter=self.reporter,
+            support_team=self.team_a,
+            assignee=self.agent_a1,
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            escalate_incident(low_inc, reason="Executive impact", actor=self.lead_a, bump_priority=True)
+        low_inc.refresh_from_db()
+        self.assertEqual(low_inc.priority, Priority.HIGH)
+        self.assertEqual(low_inc.escalation_level, 1)
+
+    def test_dashboard_metrics_search_filter_sort_pagination_and_performance_views(self):
+        for i in range(18):
+            Incident.objects.create(
+                title=f"Bulk ticket {i}",
+                description="Load test item",
+                priority=Priority.HIGH if i % 3 == 0 else Priority.LOW,
+                service=self.service_a,
+                reporter=self.reporter,
+                support_team=self.team_a,
+                assignee=self.agent_a1 if i % 2 == 0 else self.agent_a2,
+            )
+
+        self.client.force_login(self.lead_a)
+
+        # Pagination: 15 per page
+        page1 = self.client.get(reverse("incident_list"))
+        self.assertEqual(page1.status_code, 200)
+        self.assertEqual(page1.context["total_count"], 18)
+        self.assertEqual(len(page1.context["incidents"]), 15)
+
+        page2 = self.client.get(reverse("incident_list"), {"page": 2})
+        self.assertEqual(len(page2.context["incidents"]), 3)
+
+        # Search + filter + invalid sort fallback
+        filtered = self.client.get(
+            reverse("incident_list"),
+            {"search": "Bulk ticket 0", "priority": Priority.HIGH, "sort": "DROP TABLE"},
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.context["page_obj"].paginator.count, 1)
+        self.assertEqual(filtered.context["selected_sort"], "newest")
+
+        # Performance & Teams dashboards accessible to staff
+        perf = self.client.get(reverse("performance_dashboard"), {"days": "30"})
+        self.assertEqual(perf.status_code, 200)
+        self.assertEqual(perf.context["summary"]["total_count"], 18)
+        self.assertContains(perf, "Test Endpoint")
+
+        teams_resp = self.client.get(reverse("team_workload"))
+        self.assertEqual(teams_resp.status_code, 200)
+        self.assertContains(teams_resp, "agent_a1")
+
+        # End user blocked from performance & teams dashboards
+        self.client.force_login(self.reporter)
+        self.assertRedirects(self.client.get(reverse("performance_dashboard")), reverse("incident_list"))
+        self.assertRedirects(self.client.get(reverse("team_workload")), reverse("incident_list"))

@@ -2,131 +2,303 @@
 
 {% block title %}{{ incident.ticket_key }} — IT Service Desk{% endblock %}
 
-{% block extra_css %}
-<style>
-    .detail-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 0.8fr); gap: 1.25rem; }
-    .detail-card { padding: 1.8rem; }
-    .detail-title { margin: 0.15rem 0 0.7rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.75rem; }
-    .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
-    .meta-grid div { min-height: 72px; padding: 0.75rem; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 6px; }
-    .meta-label { display: block; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
-    .description { white-space: pre-wrap; margin: 1rem 0; }
-    .section { margin-top: 1.25rem; }
-    .comment { border-top: 1px solid var(--border); padding: 0.9rem 0; }
-    .comment-meta { color: var(--muted); font-size: 0.82rem; }
-    .form-control { width: 100%; min-height: 40px; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--ink); }
-    .manage-form { display: grid; gap: 0.75rem; }
-    .internal-label { font-size: 0.82rem; }
-    @media (max-width: 760px) {
-        .detail-grid { grid-template-columns: 1fr; }
-        .detail-card { padding: 1.1rem; }
-        .detail-title { font-size: 1.35rem; }
-        .meta-grid { grid-template-columns: 1fr; }
-        .meta-grid div { min-height: 62px; }
-        .comment form textarea, .manage-form select, .manage-form button { width: 100%; }
-        .manage-form button, .comment form button { min-height: 44px; }
-        .description { font-size: 0.94rem; }
-    }
-</style>
-{% endblock %}
-
 {% block content %}
-<a href="{% url 'incident_list' %}" class="btn-secondary" style="display:inline-block;margin-bottom:1rem">← All incidents</a>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;margin-bottom:1rem;flex-wrap:wrap;">
+    <a href="{% url 'incident_list' %}" class="btn-secondary">← Back to Dashboard</a>
+    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        {% if can_acknowledge %}
+        <form method="post" action="{% url 'incident_acknowledge' incident.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm">Acknowledge</button>
+        </form>
+        {% endif %}
+        {% if can_edit %}
+        <a href="{% url 'incident_edit' incident.pk %}" class="btn-secondary btn-sm">Edit Details</a>
+        {% endif %}
+    </div>
+</div>
+
 <div class="detail-grid">
     <div class="card detail-card">
-        <h1>{{ incident.ticket_key }}</h1>
-        <h2 class="detail-title">{{ incident.title }}</h2>
-        <p class="description">{{ incident.description }}</p>
+        <div class="badge-row">
+            <strong style="font-size:1.05rem;color:var(--primary);">{{ incident.ticket_key }}</strong>
+            <span class="pill status-{{ incident.status }}">{{ incident.get_status_display }}</span>
+            <span class="pill priority-{{ incident.priority }}">{{ incident.get_priority_display }}</span>
+            <span class="pill {{ sla_info.css_class }}">{{ sla_info.label }}</span>
+            {% if incident.escalation_level > 0 %}
+            <span class="esc-badge">Escalated L{{ incident.escalation_level }}</span>
+            {% endif %}
+            {% if incident.reopen_count > 0 %}
+            <span class="pill status-PENDING_USER">Reopened ×{{ incident.reopen_count }}</span>
+            {% endif %}
+        </div>
 
-        {% if incident.resolution_note %}
-        <div class="card" style="margin:1rem 0;background:var(--surface-subtle);box-shadow:none">
-            <span class="meta-label">Resolution</span>
-            <p style="white-space:pre-wrap;margin-top:0.35rem">{{ incident.resolution_note }}</p>
-            {% if incident.resolved_at %}<small class="meta-label">Resolved {{ incident.resolved_at|date:"M d, Y H:i" }}</small>{% endif %}
+        <h1 class="detail-title">{{ incident.title }}</h1>
+
+        {% if incident.escalation_level > 0 and incident.escalation_reason %}
+        <div class="esc-banner">
+            <strong>Escalation Level {{ incident.escalation_level }}</strong>
+            {% if incident.escalated_at %} · {{ incident.escalated_at|date:"M d, Y H:i" }} UTC{% endif %}
+            <div>{{ incident.escalation_reason }}</div>
         </div>
         {% endif %}
 
-        <div class="meta-grid">
-            <div><span class="meta-label">Status</span>{{ incident.get_status_display }}</div>
-            <div><span class="meta-label">Priority</span>{{ incident.get_priority_display }}</div>
-            <div><span class="meta-label">Reporter</span>{{ incident.reporter.username|default:"Unknown" }}</div>
-            <div><span class="meta-label">Assignee</span>{{ incident.assignee.username|default:"Unassigned" }}</div>
-            <div><span class="meta-label">Support team</span>{{ incident.support_team.name|default:"Unassigned" }}</div>
-            <div><span class="meta-label">Created</span>{{ incident.created_at|date:"M d, Y H:i" }}</div>
+        <div class="description-box">{{ incident.description }}</div>
+
+        {% if incident.resolution_note %}
+        <div class="resolution-box">
+            <span class="meta-label">Resolution Note</span>
+            <p style="white-space:pre-wrap;margin-top:0.3rem;">{{ incident.resolution_note }}</p>
+            {% if incident.resolved_at %}
+            <div class="card-meta" style="margin-top:0.4rem;">Resolved {{ incident.resolved_at|date:"M d, Y H:i" }} UTC{% if incident.closed_at %} · Closed {{ incident.closed_at|date:"M d, Y H:i" }} UTC{% endif %}</div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- SLA Status Strip -->
+        <div class="sla-banner">
+            <div>
+                <span class="meta-label">Response SLA (Acknowledgment)</span>
+                <div style="display:flex;align-items:center;gap:0.45rem;margin-top:0.2rem;flex-wrap:wrap;">
+                    <span class="pill sla-{{ sla_info.response_state|lower|cut:'_' }}">{{ sla_info.response_display }}</span>
+                </div>
+                {% if incident.response_due_at %}
+                <div class="card-meta" style="margin-top:0.2rem;">Target: {{ incident.response_due_at|date:"M d, Y H:i" }} UTC</div>
+                {% endif %}
+            </div>
+            <div>
+                <span class="meta-label">Resolution SLA</span>
+                <div style="display:flex;align-items:center;gap:0.45rem;margin-top:0.2rem;flex-wrap:wrap;">
+                    <span class="pill {{ sla_info.css_class }}">{{ sla_info.resolution_display }}</span>
+                </div>
+                <div class="bar-track" style="margin-top:0.38rem;">
+                    <div class="bar-fill {% if sla_info.state == 'BREACHED' or sla_info.state == 'MISSED' %}danger{% elif sla_info.state == 'AT_RISK' %}warn{% endif %}" style="width:{{ sla_info.elapsed_percent }}%;"></div>
+                </div>
+                {% if incident.resolution_due_at %}
+                <div class="card-meta" style="margin-top:0.2rem;">Target: {{ incident.resolution_due_at|date:"M d, Y H:i" }} UTC</div>
+                {% endif %}
+            </div>
         </div>
 
-        <div class="section">
-            <h3>Comments</h3>
+        <!-- Metadata grid -->
+        <div class="meta-grid">
+            <div class="meta-tile"><span class="meta-label">Service</span><span class="meta-value">{{ incident.service.name|default:"General" }}</span></div>
+            <div class="meta-tile"><span class="meta-label">Support Team</span><span class="meta-value">{{ incident.support_team.name|default:"Unassigned" }}</span></div>
+            <div class="meta-tile"><span class="meta-label">Assignee</span><span class="meta-value">{{ incident.assignee.username|default:"Unassigned" }}</span></div>
+            <div class="meta-tile"><span class="meta-label">Reporter</span><span class="meta-value">{{ incident.reporter.username|default:"Unknown" }}</span></div>
+            <div class="meta-tile"><span class="meta-label">Created</span><span class="meta-value">{{ incident.created_at|date:"M d, Y H:i" }}</span></div>
+            <div class="meta-tile"><span class="meta-label">Acknowledged</span><span class="meta-value">{% if incident.acknowledged_at %}{{ incident.acknowledged_at|date:"M d, Y H:i" }}{% else %}Pending{% endif %}</span></div>
+        </div>
+
+        <!-- Attachments -->
+        <div class="section-block">
+            <h3>Attachments ({{ attachments|length }})</h3>
+            {% if attachments %}
+            <div class="attachment-list">
+                {% for att in attachments %}
+                <div class="attachment-row">
+                    <div class="attachment-info">
+                        <div class="attachment-name">
+                            {{ att.original_filename }}
+                            {% if att.is_internal %}<span class="internal-badge">Internal</span>{% endif %}
+                        </div>
+                        <div class="card-meta">{{ att.file_size_display }} · Uploaded by {{ att.uploaded_by.username|default:"Unknown" }} · {{ att.created_at|date:"M d, Y H:i" }}</div>
+                    </div>
+                    <div class="attachment-actions">
+                        <a href="{% url 'incident_attachment_download' incident.pk att.pk %}" class="btn-secondary btn-sm">Download</a>
+                        {% if user.role == 'ADMIN' or user.role == 'TEAM_LEAD' and can_manage or att.uploaded_by_id == user.pk and incident.status != 'CLOSED' %}
+                        <form method="post" action="{% url 'incident_attachment_delete' incident.pk att.pk %}">
+                            {% csrf_token %}
+                            <button type="submit" class="btn-secondary btn-sm" style="color:var(--danger);">Remove</button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="card-meta" style="margin-bottom:0.75rem;">No attachments uploaded yet.</p>
+            {% endif %}
+
+            {% if can_upload %}
+            <form method="post" action="{% url 'incident_attachment_upload' incident.pk %}" enctype="multipart/form-data" class="manage-form">
+                {% csrf_token %}
+                <input type="file" name="file" class="form-control" data-max-mb="5" required>
+                <span class="form-help" data-file-feedback>Allowed: PNG, JPG, GIF, WEBP, PDF, TXT, LOG, CSV, JSON, ZIP, DOC/DOCX, XLS/XLSX (max 5 MB).</span>
+                {% if can_manage %}
+                <label class="checkbox-row">
+                    <input type="checkbox" name="is_internal"> Mark attachment as internal (hidden from requester)
+                </label>
+                {% endif %}
+                <div><button type="submit" class="btn btn-sm">Upload Attachment</button></div>
+            </form>
+            {% endif %}
+        </div>
+
+        <!-- Comments -->
+        <div class="section-block">
+            <h3>Comments &amp; Updates</h3>
             {% for comment in comments %}
-            <div class="comment">
-                <div class="comment-meta">{{ comment.author.username }} · {{ comment.created_at|date:"M d, Y H:i" }}{% if comment.is_internal %} · Internal{% endif %}</div>
-                <p style="white-space:pre-wrap;margin-top:0.35rem">{{ comment.body }}</p>
+            <div class="comment {% if comment.is_internal %}is-internal{% endif %}">
+                <div class="comment-meta">
+                    <span><strong>{{ comment.author.username }}</strong> · {{ comment.created_at|date:"M d, Y H:i" }}</span>
+                    {% if comment.is_internal %}<span class="internal-badge">Internal note</span>{% endif %}
+                </div>
+                <p style="white-space:pre-wrap;">{{ comment.body }}</p>
             </div>
             {% empty %}
-            <p style="color:var(--muted);margin-top:0.75rem">No comments yet.</p>
+            <p class="card-meta" style="margin-bottom:0.85rem;">No comments yet.</p>
             {% endfor %}
 
-            <form method="post" action="{% url 'incident_comment' incident.pk %}" style="margin-top:1rem">
+            <form method="post" action="{% url 'incident_comment' incident.pk %}" class="manage-form" style="margin-top:0.85rem;">
                 {% csrf_token %}
                 {{ comment_form.body }}
                 {% if can_manage %}
-                <label class="internal-label" style="margin-top:0.5rem">
-                    {{ comment_form.is_internal }} Internal comment
+                <label class="checkbox-row">
+                    {{ comment_form.is_internal }} Internal comment (visible to service desk staff only)
                 </label>
                 {% endif %}
-                <button type="submit" class="btn" style="margin-top:0.75rem">Add Comment</button>
+                <div><button type="submit" class="btn">Add Comment</button></div>
             </form>
+        </div>
+
+        <!-- Audit Log Timeline -->
+        <div class="section-block">
+            <h3>Audit Trail</h3>
+            {% if audit_logs %}
+            <div class="activity-list">
+                {% for log in audit_logs %}
+                <div class="activity-item">
+                    <span class="activity-dot"></span>
+                    <div>
+                        <div>
+                            <strong>{{ log.field_name }}</strong>
+                            {% if log.is_internal %}<span class="internal-badge">Internal</span>{% endif %}
+                            {% if log.old_value %}<span>{{ log.old_value }} →</span>{% endif %}
+                            <span>{{ log.new_value }}</span>
+                        </div>
+                        <div class="activity-time">{{ log.actor.username|default:"System" }} · {{ log.created_at|date:"M d, Y H:i" }} UTC</div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="card-meta">No audit entries yet.</p>
+            {% endif %}
         </div>
     </div>
 
-    {% if can_manage %}
-    <aside class="card">
-        <h3>Manage Incident</h3>
-        <form method="post" action="{% url 'incident_status_update' incident.pk %}" class="manage-form" style="margin-top:0.75rem">
-            {% csrf_token %}
-            <select name="status" class="form-control">
-                {% for value, label in status_choices %}
-                <option value="{{ value }}" {% if incident.status == value %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-            </select>
-            <button type="submit" class="btn">Update Status</button>
-        </form>
-
-        {% if incident.status != 'CLOSED' %}
-        <form method="post" action="{% url 'incident_resolve' incident.pk %}" class="manage-form" style="margin-top:1.25rem">
-            {% csrf_token %}
-            <label for="resolution_note">Resolution note</label>
-            <textarea id="resolution_note" name="resolution_note" class="form-control" rows="4" placeholder="Explain the fix or resolution" required>{{ incident.resolution_note }}</textarea>
-            <button type="submit" class="btn">Resolve Incident</button>
-        </form>
+    <!-- Action Sidebar -->
+    <aside class="sidebar-stack">
+        {% if can_manage %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.7rem;">Workflow Status</h3>
+            <form method="post" action="{% url 'incident_status_update' incident.pk %}" class="manage-form">
+                {% csrf_token %}
+                <select name="status" class="form-control" aria-label="Incident status">
+                    {% for value, label in status_choices %}
+                    <option value="{{ value }}" {% if incident.status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-block">Update Status</button>
+            </form>
+            <p class="form-help">Only valid transitions are listed. Use Resolve and Close actions below to complete tickets.</p>
+        </div>
         {% endif %}
 
-        {% if incident.status == 'RESOLVED' %}
-        <form method="post" action="{% url 'incident_close' incident.pk %}" style="margin-top:0.75rem">
-            {% csrf_token %}
-            <button type="submit" class="btn" style="width:100%;background:#475569">Close Incident</button>
-        </form>
+        {% if can_resolve %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.7rem;">Resolve Incident</h3>
+            <form method="post" action="{% url 'incident_resolve' incident.pk %}" class="manage-form">
+                {% csrf_token %}
+                <label class="form-label" for="resolution_note">Resolution note (required)</label>
+                <textarea id="resolution_note" name="resolution_note" class="form-control" rows="4" placeholder="Describe root cause and fix applied..." required>{{ incident.resolution_note }}</textarea>
+                <button type="submit" class="btn btn-block">Resolve Incident</button>
+            </form>
+        </div>
         {% endif %}
 
-        <form method="post" action="{% url 'incident_assign' incident.pk %}" class="manage-form" style="margin-top:1.25rem">
-            {% csrf_token %}
-            <label for="assignee">Assignee</label>
-            <select id="assignee" name="assignee" class="form-control">
-                <option value="">Unassigned</option>
-                {% for assignee in assignees %}
-                <option value="{{ assignee.pk }}" {% if incident.assignee_id == assignee.pk %}selected{% endif %}>{{ assignee.username }}</option>
+        {% if can_close %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.5rem;">Close Incident</h3>
+            <p class="card-meta" style="margin-bottom:0.75rem;">This incident is resolved and ready for final closure.</p>
+            <form method="post" action="{% url 'incident_close' incident.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-slate btn-block">Close Incident</button>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if can_reopen %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.7rem;">Reopen Incident</h3>
+            <form method="post" action="{% url 'incident_reopen' incident.pk %}" class="manage-form">
+                {% csrf_token %}
+                <label class="form-label" for="reopen_reason">Reason for reopening</label>
+                <textarea id="reopen_reason" name="reopen_reason" class="form-control" rows="3" placeholder="Explain why this incident needs further work..." required></textarea>
+                <button type="submit" class="btn btn-warning btn-block">Reopen Incident</button>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if can_assign %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.7rem;">Routing &amp; Assignment</h3>
+            <form method="post" action="{% url 'incident_assign' incident.pk %}" class="manage-form">
+                {% csrf_token %}
+                <div>
+                    <label class="form-label" for="support_team">Support team</label>
+                    <select id="support_team" name="support_team" class="form-control">
+                        <option value="">Unassigned</option>
+                        {% for team in support_teams %}
+                        <option value="{{ team.pk }}" {% if incident.support_team_id == team.pk %}selected{% endif %}>{{ team.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="form-label" for="assignee">Assignee</label>
+                    <select id="assignee" name="assignee" class="form-control">
+                        <option value="">Unassigned</option>
+                        {% for person in assignees %}
+                        <option value="{{ person.pk }}" {% if incident.assignee_id == person.pk %}selected{% endif %}>{{ person.username }} ({{ person.get_role_display }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-block">Update Assignment</button>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if can_escalate %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.7rem;">Escalate Incident</h3>
+            <form method="post" action="{% url 'incident_escalate' incident.pk %}" class="manage-form">
+                {% csrf_token %}
+                <textarea name="escalation_reason" class="form-control" rows="2" placeholder="Reason for escalation..." required></textarea>
+                <label class="checkbox-row">
+                    <input type="checkbox" name="bump_priority"> Promote priority one level
+                </label>
+                <button type="submit" class="btn btn-danger btn-block">Escalate</button>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if show_internal and escalation_events %}
+        <div class="card">
+            <h3 class="card-title" style="margin-bottom:0.6rem;">Escalation History</h3>
+            <div class="activity-list">
+                {% for ev in escalation_events %}
+                <div class="activity-item">
+                    <span class="activity-dot" style="background:#c2410c;"></span>
+                    <div>
+                        <div><strong>L{{ ev.escalation_level }}</strong> · {{ ev.reason }}</div>
+                        <div class="activity-time">{{ ev.triggered_by.username|default:"Auto-rule" }} · {{ ev.created_at|date:"M d, H:i" }}</div>
+                    </div>
+                </div>
                 {% endfor %}
-            </select>
-            <label for="support_team">Support team</label>
-            <select id="support_team" name="support_team" class="form-control">
-                <option value="">Unassigned</option>
-                {% for team in support_teams %}
-                <option value="{{ team.pk }}" {% if incident.support_team_id == team.pk %}selected{% endif %}>{{ team.name }}</option>
-                {% endfor %}
-            </select>
-            <button type="submit" class="btn">Update Assignment</button>
-        </form>
+            </div>
+        </div>
+        {% endif %}
     </aside>
-    {% endif %}
 </div>
 {% endblock %}

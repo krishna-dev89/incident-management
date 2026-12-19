@@ -1,17 +1,56 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 
-from .models import AuditLog, Incident, IncidentComment, Priority, Status
+from accounts.models import Role, SupportTeam, User
+from .attachments import validate_attachment_file
+from .models import AuditLog, Incident, IncidentAttachment, IncidentComment, Priority, Status
+from .notifications import (
+    notify_incident_assigned,
+    notify_incident_closed,
+    notify_incident_comment,
+    notify_incident_created,
+    notify_incident_reopened,
+    notify_incident_resolved,
+    notify_incident_status_changed,
+)
+from .sla import apply_sla_policy, recalculate_sla_flags
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    Status.NEW: {Status.TRIAGED, Status.IN_PROGRESS, Status.CLOSED},
+    Status.NEW: {Status.TRIAGED, Status.IN_PROGRESS},
     Status.TRIAGED: {Status.IN_PROGRESS, Status.PENDING_USER, Status.RESOLVED},
     Status.IN_PROGRESS: {Status.PENDING_USER, Status.RESOLVED},
     Status.PENDING_USER: {Status.IN_PROGRESS, Status.RESOLVED},
     Status.RESOLVED: {Status.CLOSED, Status.IN_PROGRESS},
-    Status.CLOSED: set(),
+    Status.CLOSED: {Status.IN_PROGRESS},
 }
+
+
+def resolve_support_team(service=None, explicit_team=None):
+    """Determine the target support team from explicit choice, service default, or Help Desk fallback."""
+    if explicit_team is not None:
+        return explicit_team
+    if service is not None and service.default_support_team and service.default_support_team.is_active:
+        return service.default_support_team
+    return SupportTeam.objects.filter(name="Help Desk", is_active=True).first()
+
+
+def select_least_loaded_agent(support_team):
+    """Select the active AGENT in the given team with the fewest open assigned incidents."""
+    if support_team is None:
+        return None
+    open_filter = ~Q(assigned_incidents__status__in=[Status.RESOLVED, Status.CLOSED])
+    return (
+        User.objects.filter(
+            support_team=support_team,
+            role=Role.AGENT,
+            is_active=True,
+        )
+        .annotate(open_count=Count("assigned_incidents", filter=open_filter))
+        .order_by("open_count", "pk")
+        .first()
+    )
 
 
 def create_incident(
@@ -20,21 +59,39 @@ def create_incident(
     title: str,
     description: str,
     priority: str = Priority.MEDIUM,
+    service=None,
     support_team=None,
+    assignee=None,
+    auto_assign: bool = True,
 ) -> Incident:
     if priority not in Priority.values:
         raise ValidationError(f"Invalid priority: {priority}")
 
+    cleaned_title = (title or "").strip()
+    cleaned_description = (description or "").strip()
+    if not cleaned_title:
+        raise ValidationError("Title is required.")
+    if not cleaned_description:
+        raise ValidationError("Description is required.")
+
+    target_team = resolve_support_team(service=service, explicit_team=support_team)
+    target_assignee = assignee
+    if target_assignee is None and auto_assign and target_team is not None:
+        target_assignee = select_least_loaded_agent(target_team)
+
+    now = timezone.now()
     with transaction.atomic():
         incident = Incident.objects.create(
             reporter=reporter,
-            title=title,
-            description=description,
+            title=cleaned_title,
+            description=cleaned_description,
             priority=priority,
-            support_team=support_team,
+            service=service,
+            support_team=target_team,
+            assignee=target_assignee,
+            assigned_at=now if target_assignee else None,
         )
-        incident.ticket_key = f"INC-{incident.pk:04d}"
-        incident.save(update_fields=["ticket_key"])
+        apply_sla_policy(incident, base_time=incident.created_at, save=True)
 
         AuditLog.objects.create(
             incident=incident,
@@ -43,7 +100,47 @@ def create_incident(
             old_value="",
             new_value=incident.status,
         )
+        if target_team:
+            AuditLog.objects.create(
+                incident=incident,
+                actor=None,
+                field_name="support_team",
+                old_value="Unassigned",
+                new_value=target_team.name,
+            )
+        if target_assignee:
+            AuditLog.objects.create(
+                incident=incident,
+                actor=None,
+                field_name="assignee",
+                old_value="Unassigned",
+                new_value=target_assignee.username,
+            )
 
+    transaction.on_commit(lambda: notify_incident_created(incident))
+    return incident
+
+
+def acknowledge_incident(incident: Incident, *, actor=None) -> Incident:
+    """Record first acknowledgment timestamp for SLA response-time tracking."""
+    if incident.acknowledged_at is not None:
+        return incident
+
+    now = timezone.now()
+    with transaction.atomic():
+        incident.acknowledged_at = now
+        update_fields = ["acknowledged_at", "updated_at"]
+        if incident.response_due_at and now > incident.response_due_at:
+            incident.sla_response_breached = True
+            update_fields.append("sla_response_breached")
+        incident.save(update_fields=update_fields)
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="acknowledged",
+            old_value="",
+            new_value=now.strftime("%Y-%m-%d %H:%M UTC"),
+        )
     return incident
 
 
@@ -51,6 +148,8 @@ def change_incident_status(
     incident: Incident,
     new_status: str,
     actor=None,
+    *,
+    notify: bool = True,
 ) -> Incident:
     if new_status not in Status.values:
         raise ValidationError(f"Invalid status: {new_status}")
@@ -65,9 +164,31 @@ def change_incident_status(
             f"Cannot transition incident from {old_status} to {new_status}."
         )
 
+    if new_status == Status.RESOLVED and not (incident.resolution_note or "").strip():
+        raise ValidationError("A resolution note is required before resolving an incident.")
+
+    if new_status == Status.CLOSED and old_status != Status.RESOLVED:
+        raise ValidationError("Only resolved incidents can be closed.")
+
+    now = timezone.now()
     with transaction.atomic():
         incident.status = new_status
-        incident.save(update_fields=["status", "updated_at"])
+        update_fields = ["status", "updated_at"]
+
+        # Automatically record acknowledgment when staff moves ticket out of NEW
+        if (
+            old_status == Status.NEW
+            and incident.acknowledged_at is None
+            and actor is not None
+            and getattr(actor, "is_service_desk_staff", False)
+        ):
+            incident.acknowledged_at = now
+            update_fields.append("acknowledged_at")
+            if incident.response_due_at and now > incident.response_due_at:
+                incident.sla_response_breached = True
+                update_fields.append("sla_response_breached")
+
+        incident.save(update_fields=update_fields)
         AuditLog.objects.create(
             incident=incident,
             actor=actor,
@@ -76,6 +197,15 @@ def change_incident_status(
             new_value=new_status,
         )
 
+    if notify:
+        transaction.on_commit(
+            lambda: notify_incident_status_changed(
+                incident,
+                old_status=old_status,
+                new_status=new_status,
+                actor=actor,
+            )
+        )
     return incident
 
 
@@ -85,26 +215,49 @@ def resolve_incident(
     resolution_note: str,
     actor=None,
 ) -> Incident:
-    cleaned_note = resolution_note.strip()
+    cleaned_note = (resolution_note or "").strip()
     if not cleaned_note:
         raise ValidationError("A resolution note is required.")
 
     if incident.status not in {Status.TRIAGED, Status.IN_PROGRESS, Status.PENDING_USER}:
         raise ValidationError("Incident must be active before it can be resolved.")
 
+    now = timezone.now()
     with transaction.atomic():
-        change_incident_status(incident, Status.RESOLVED, actor=actor)
+        old_status = incident.status
         incident.resolution_note = cleaned_note
-        incident.resolved_at = timezone.now()
-        incident.save(update_fields=["resolution_note", "resolved_at", "updated_at"])
+        incident.resolved_at = now
+        incident.status = Status.RESOLVED
+        update_fields = ["resolution_note", "resolved_at", "status", "updated_at"]
+
+        if incident.acknowledged_at is None:
+            incident.acknowledged_at = now
+            update_fields.append("acknowledged_at")
+            if incident.response_due_at and now > incident.response_due_at:
+                incident.sla_response_breached = True
+                update_fields.append("sla_response_breached")
+
+        if incident.resolution_due_at and now > incident.resolution_due_at:
+            incident.sla_resolution_breached = True
+            update_fields.append("sla_resolution_breached")
+
+        incident.save(update_fields=update_fields)
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="status",
+            old_value=old_status,
+            new_value=Status.RESOLVED,
+        )
         AuditLog.objects.create(
             incident=incident,
             actor=actor,
             field_name="resolution",
             old_value="",
-            new_value=cleaned_note,
+            new_value=cleaned_note[:255],
         )
 
+    transaction.on_commit(lambda: notify_incident_resolved(incident, actor=actor))
     return incident
 
 
@@ -116,11 +269,74 @@ def close_incident(
     if incident.status != Status.RESOLVED:
         raise ValidationError("Only resolved incidents can be closed.")
 
+    now = timezone.now()
     with transaction.atomic():
-        change_incident_status(incident, Status.CLOSED, actor=actor)
-        incident.closed_at = timezone.now()
-        incident.save(update_fields=["closed_at", "updated_at"])
+        old_status = incident.status
+        incident.status = Status.CLOSED
+        incident.closed_at = now
+        incident.save(update_fields=["status", "closed_at", "updated_at"])
+        recalculate_sla_flags(incident, now=now, save=True)
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="status",
+            old_value=old_status,
+            new_value=Status.CLOSED,
+        )
 
+    transaction.on_commit(lambda: notify_incident_closed(incident, actor=actor))
+    return incident
+
+
+def reopen_incident(
+    incident: Incident,
+    *,
+    reason: str,
+    actor=None,
+) -> Incident:
+    if incident.status not in {Status.RESOLVED, Status.CLOSED}:
+        raise ValidationError("Only resolved or closed incidents can be reopened.")
+
+    cleaned_reason = (reason or "").strip()
+    if not cleaned_reason:
+        raise ValidationError("Please provide a reason for reopening this incident.")
+
+    now = timezone.now()
+    with transaction.atomic():
+        old_status = incident.status
+        incident.status = Status.IN_PROGRESS
+        incident.closed_at = None
+        incident.resolved_at = None
+        incident.reopened_at = now
+        incident.reopen_count = (incident.reopen_count or 0) + 1
+        incident.save(
+            update_fields=[
+                "status",
+                "closed_at",
+                "resolved_at",
+                "reopened_at",
+                "reopen_count",
+                "updated_at",
+            ]
+        )
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="status",
+            old_value=old_status,
+            new_value=Status.IN_PROGRESS,
+        )
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="reopened",
+            old_value=str(incident.reopen_count - 1),
+            new_value=cleaned_reason[:255],
+        )
+
+    transaction.on_commit(
+        lambda: notify_incident_reopened(incident, reason=cleaned_reason, actor=actor)
+    )
     return incident
 
 
@@ -133,13 +349,15 @@ def assign_incident(
 ) -> Incident:
     old_assignee = incident.assignee
     old_team = incident.support_team
+    now = timezone.now()
 
     with transaction.atomic():
         updated_fields = []
 
         if old_assignee != assignee:
             incident.assignee = assignee
-            updated_fields.append("assignee")
+            incident.assigned_at = now if assignee else None
+            updated_fields.extend(["assignee", "assigned_at"])
             AuditLog.objects.create(
                 incident=incident,
                 actor=actor,
@@ -163,8 +381,18 @@ def assign_incident(
             updated_fields.append("updated_at")
             incident.save(update_fields=updated_fields)
 
-            if incident.status == Status.NEW:
-                change_incident_status(incident, Status.TRIAGED, actor=actor)
+            if incident.status == Status.NEW and (assignee is not None or support_team is not None):
+                change_incident_status(incident, Status.TRIAGED, actor=actor, notify=False)
+
+    if old_assignee != assignee or old_team != support_team:
+        transaction.on_commit(
+            lambda: notify_incident_assigned(
+                incident,
+                previous_assignee=old_assignee,
+                previous_team=old_team,
+                actor=actor,
+            )
+        )
 
     return incident
 
@@ -176,13 +404,86 @@ def add_comment(
     body: str,
     is_internal: bool = False,
 ) -> IncidentComment:
-    cleaned_body = body.strip()
+    cleaned_body = (body or "").strip()
     if not cleaned_body:
         raise ValidationError("Comment body cannot be empty.")
 
-    return IncidentComment.objects.create(
-        incident=incident,
-        author=author,
-        body=cleaned_body,
-        is_internal=is_internal,
+    with transaction.atomic():
+        comment = IncidentComment.objects.create(
+            incident=incident,
+            author=author,
+            body=cleaned_body,
+            is_internal=is_internal,
+        )
+        # First public staff comment counts as acknowledgment
+        if (
+            not is_internal
+            and incident.acknowledged_at is None
+            and getattr(author, "is_service_desk_staff", False)
+            and author.pk != incident.reporter_id
+        ):
+            acknowledge_incident(incident, actor=author)
+
+        AuditLog.objects.create(
+            incident=incident,
+            actor=author,
+            field_name="internal_comment" if is_internal else "comment",
+            old_value="",
+            new_value=(cleaned_body[:120] + "...") if len(cleaned_body) > 120 else cleaned_body,
+            is_internal=is_internal,
+        )
+
+    transaction.on_commit(lambda: notify_incident_comment(incident, comment))
+    return comment
+
+
+def add_attachment(
+    incident: Incident,
+    *,
+    uploaded_by,
+    uploaded_file,
+    is_internal: bool = False,
+) -> IncidentAttachment:
+    existing_count = incident.attachments.count()
+    clean_name, content_type = validate_attachment_file(
+        uploaded_file,
+        existing_count=existing_count,
     )
+
+    with transaction.atomic():
+        attachment = IncidentAttachment.objects.create(
+            incident=incident,
+            uploaded_by=uploaded_by,
+            file=uploaded_file,
+            original_filename=clean_name,
+            content_type=content_type,
+            file_size=uploaded_file.size,
+            is_internal=is_internal,
+        )
+        AuditLog.objects.create(
+            incident=incident,
+            actor=uploaded_by,
+            field_name="internal_attachment" if is_internal else "attachment",
+            old_value="",
+            new_value=f"Uploaded {clean_name} ({attachment.file_size_display})",
+            is_internal=is_internal,
+        )
+    return attachment
+
+
+def delete_attachment(attachment: IncidentAttachment, *, actor=None) -> None:
+    incident = attachment.incident
+    filename = attachment.original_filename
+    is_internal = attachment.is_internal
+    file_field = attachment.file
+    with transaction.atomic():
+        attachment.delete()
+        AuditLog.objects.create(
+            incident=incident,
+            actor=actor,
+            field_name="internal_attachment" if is_internal else "attachment",
+            old_value=filename,
+            new_value="Removed",
+            is_internal=is_internal,
+        )
+    transaction.on_commit(lambda: file_field.delete(save=False))

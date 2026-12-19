@@ -3,21 +3,37 @@ services:
     name: incident-management
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate && python manage.py seed_support_teams
-    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate && python manage.py seed_service_desk
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60 --access-logfile - --error-logfile -
     healthCheckPath: /healthz/
     envVars:
       - key: DJANGO_SECRET_KEY
         generateValue: true
       - key: DJANGO_DEBUG
-        value: false
+        value: "false"
       - key: DB_ENGINE
         value: postgresql
+      - key: DB_SSL_REQUIRE
+        value: "true"
       - key: DATABASE_URL
-        fromDatabase:
-          name: incident-management-db
-          property: connectionString
-
-databases:
-  - name: incident-management-db
-    plan: free
+        sync: false
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USE_TLS
+        value: "true"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        value: "IT Service Desk <no-reply@servicedesk.local>"
+      - key: MAX_ATTACHMENT_SIZE_MB
+        value: "5"
+      - key: REQUIRE_ACCOUNT_ACTIVATION
+        value: "true"

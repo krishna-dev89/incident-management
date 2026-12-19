@@ -1,180 +1,326 @@
 {% extends "base.html" %}
 
-{% block title %}Incidents — IT Service Desk{% endblock %}
-
-{% block extra_css %}
-<style>
-    .header-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: end;
-        margin-bottom: 1.25rem;
-    }
-    .header-row h1 { margin: 0.15rem 0 0; font-family: Georgia, "Times New Roman", serif; font-size: 2rem; }
-    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem; }
-    .metric { padding: 1rem 1.1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
-    .metric strong { display: block; font-size: 1.55rem; line-height: 1; }
-    .metric span { color: var(--muted); font-size: 0.78rem; }
-    .filter-bar {
-        display: flex;
-        gap: 0.75rem;
-        margin-bottom: 1.25rem;
-        flex-wrap: wrap;
-        align-items: center;
-    }
-    .filter-bar input, .filter-bar select {
-        height: 40px;
-        padding: 0.45rem 0.75rem;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: #fff;
-        font-size: 0.9rem;
-    }
-    .btn-secondary {
-        background: #e2e8f0;
-        color: var(--text);
-        padding: 0.45rem 0.9rem;
-        border-radius: 6px;
-        text-decoration: none;
-        font-size: 0.9rem;
-    }
-    .filter-bar input { min-width: 220px; }
-    .incident-table-wrap { padding: 0; overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td {
-        text-align: left;
-        padding: 0.75rem 0.9rem;
-        border-bottom: 1px solid var(--border);
-        font-size: 0.9rem;
-    }
-    th { color: var(--muted); font-weight: 700; background: #f7f8fa; }
-    tr:hover td { background: #f8fafc; }
-    .ticket-link { color: var(--primary); font-weight: 600; text-decoration: none; }
-    .ticket-link:hover { text-decoration: underline; }
-    .pill {
-        display: inline-block;
-        padding: 0.18rem 0.55rem;
-        border-radius: 999px;
-        font-size: 0.78rem;
-        font-weight: 600;
-    }
-    .status-NEW { background: #dbeafe; color: #1e40af; }
-    .status-TRIAGED { background: #e0e7ff; color: #3730a3; }
-    .status-IN_PROGRESS { background: #fef3c7; color: #92400e; }
-    .status-PENDING_USER { background: #fce7f3; color: #9d174d; }
-    .status-RESOLVED { background: #dcfce7; color: #166534; }
-    .status-CLOSED { background: #e2e8f0; color: #475569; }
-    .priority-LOW { background: #f1f5f9; color: #475569; }
-    .priority-MEDIUM { background: #e0f2fe; color: #0369a1; }
-    .priority-HIGH { background: #ffedd5; color: #9a3412; }
-    .priority-CRITICAL { background: #fee2e2; color: #991b1b; }
-    .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); }
-    @media (max-width: 760px) {
-        .header-row { align-items: center; gap: 0.75rem; }
-        .header-row h1 { font-size: 1.55rem; }
-        .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.45rem; }
-        .metric { padding: 0.75rem 0.55rem; }
-        .metric strong { font-size: 1.25rem; }
-        .metric span { display: block; min-height: 2.2em; }
-        .filter-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 0.55rem; }
-        .filter-bar input { grid-column: 1 / -1; width: 100%; min-width: 0; }
-        .filter-bar select { width: 100%; }
-        .filter-bar .btn, .filter-bar .btn-secondary { width: 100%; height: 44px; }
-        .incident-table-wrap { overflow: visible; background: transparent; border: 0; box-shadow: none; }
-        table, tbody, tr, td { display: block; width: 100%; }
-        thead { display: none; }
-        tbody { display: grid; gap: 0.75rem; }
-        tbody tr {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            box-shadow: var(--shadow);
-            padding: 0.6rem 0.75rem;
-        }
-        tbody tr:hover td { background: transparent; }
-        td { min-height: 38px; padding: 0.45rem 0 !important; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; }
-        td:last-child { border-bottom: 0; }
-        td::before { content: attr(data-label); color: var(--muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
-    }
-</style>
-{% endblock %}
+{% block title %}Dashboard &amp; Queue — IT Service Desk{% endblock %}
 
 {% block content %}
-<div class="header-row">
-    <div><div class="eyebrow">Workspace</div><h1>Incidents</h1></div>
-    <a href="{% url 'incident_create' %}" class="btn">+ New incident</a>
-</div>
-
-<div class="metrics">
-    <div class="metric"><strong>{{ total_count }}</strong><span>Total incidents</span></div>
-    <div class="metric"><strong>{{ open_count }}</strong><span>Open incidents</span></div>
-    <div class="metric"><strong>{{ critical_count }}</strong><span>Critical active</span></div>
-</div>
-
-<form method="get" class="filter-bar">
-    <input type="search" name="search" value="{{ search_filter }}" placeholder="Search ticket or title">
-    <select name="status">
-        <option value="">All Statuses</option>
-        {% for value, label in status_choices %}
-        <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-    </select>
-
-    <select name="priority">
-        <option value="">All Priorities</option>
-        {% for value, label in priority_choices %}
-        <option value="{{ value }}" {% if selected_priority == value %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-    </select>
-
-    <button type="submit" class="btn">Filter</button>
-    {% if selected_status or selected_priority or search_filter %}
-    <a href="{% url 'incident_list' %}" class="btn-secondary">Clear</a>
-    {% endif %}
-</form>
-
-<div class="card incident-table-wrap">
-    {% if incidents %}
-    <table>
-        <thead>
-            <tr>
-                <th>Ticket</th>
-                <th>Title</th>
-                <th>Status</th>
-                <th>Priority</th>
-                <th>Team</th>
-                <th>Assignee</th>
-                <th>Created</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for incident in incidents %}
-            <tr>
-                <td data-label="Ticket"><a class="ticket-link" href="{% url 'incident_detail' incident.pk %}">{{ incident.ticket_key }}</a></td>
-                <td data-label="Title">{{ incident.title }}</td>
-                <td data-label="Status"><span class="pill status-{{ incident.status }}">{{ incident.get_status_display }}</span></td>
-                <td data-label="Priority"><span class="pill priority-{{ incident.priority }}">{{ incident.get_priority_display }}</span></td>
-                <td data-label="Team">{{ incident.support_team.name|default:"—" }}</td>
-                <td data-label="Assignee">{{ incident.assignee.username|default:"Unassigned" }}</td>
-                <td data-label="Created">{{ incident.created_at|date:"M d, Y" }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% else %}
-    <div class="empty-state">
-        <p>No incidents found matching your filters.</p>
+<div class="page-header">
+    <div>
+        <div class="eyebrow">Operations Command</div>
+        <h1 class="page-title">{% if is_staff_user %}Incident Dashboard{% else %}My Incidents{% endif %}</h1>
+        <p class="page-subtitle">
+            {% if is_staff_user %}Live queue metrics, SLA tracking, service volume, and operational activity.{% else %}Track the status, updates, and resolution of your reported incidents.{% endif %}
+        </p>
     </div>
-    {% endif %}
+    <div class="header-actions">
+        {% if is_staff_user %}
+        <a href="{% url 'performance_dashboard' %}" class="btn-secondary">Analytics</a>
+        <a href="{% url 'team_workload' %}" class="btn-secondary">Workload</a>
+        {% endif %}
+        <a href="{% url 'incident_create' %}" class="btn">+ New Incident</a>
+    </div>
 </div>
-<script>
-    const searchInput = document.querySelector('input[name="search"]');
-    if (searchInput) {
-        let searchTimer;
-        searchInput.addEventListener("input", () => {
-            clearTimeout(searchTimer);
-            searchTimer = setTimeout(() => searchInput.form.submit(), 450);
-        });
-    }
-</script>
+
+<!-- Live KPI Strip -->
+<section class="kpi-grid" aria-label="Key incident metrics">
+    <div class="kpi-card accent-primary">
+        <span class="kpi-label">Total</span>
+        <strong class="kpi-value">{{ summary.total_count }}</strong>
+        <span class="kpi-sub">{{ summary.resolved_today }} resolved today</span>
+    </div>
+    <div class="kpi-card accent-info">
+        <span class="kpi-label">Open Queue</span>
+        <strong class="kpi-value">{{ summary.open_count }}</strong>
+        <span class="kpi-sub">{{ summary.new_count }} new · {{ summary.in_progress_count }} active</span>
+    </div>
+    <div class="kpi-card accent-danger">
+        <span class="kpi-label">Critical Active</span>
+        <strong class="kpi-value">{{ summary.critical_count }}</strong>
+        <span class="kpi-sub">{{ summary.escalated_count }} escalated</span>
+    </div>
+    <div class="kpi-card accent-warning">
+        <span class="kpi-label">SLA Breached</span>
+        <strong class="kpi-value">{{ summary.breached_active }}</strong>
+        <span class="kpi-sub">{{ sla_summary.at_risk }} at risk</span>
+    </div>
+    <div class="kpi-card accent-gold">
+        <span class="kpi-label">SLA Compliance</span>
+        <strong class="kpi-value">{{ sla_summary.compliance_rate }}%</strong>
+        <span class="kpi-sub">{{ sla_summary.met }}/{{ sla_summary.completed_total }} met</span>
+    </div>
+    <div class="kpi-card accent-primary">
+        <span class="kpi-label">Unassigned</span>
+        <strong class="kpi-value">{{ summary.unassigned_count }}</strong>
+        <span class="kpi-sub">
+            {% if summary.avg_ack_minutes is not None %}Avg ack {{ summary.avg_ack_minutes }}m{% else %}No ack data yet{% endif %}
+        </span>
+    </div>
+</section>
+
+<!-- Volume Chart + SLA Health Ring -->
+<section class="dashboard-grid">
+    <div class="card">
+        <div class="card-title-row">
+            <div>
+                <h2 class="card-title">Incident Volume (14 Days)</h2>
+                <span class="card-meta">Daily created vs resolved tickets</span>
+            </div>
+            <div class="chart-legend">
+                <span><span class="legend-dot" style="background:var(--nav);"></span>Created</span>
+                <span><span class="legend-dot" style="background:var(--primary);"></span>Resolved</span>
+            </div>
+        </div>
+        <div class="bar-chart-wrap">
+            <div class="volume-bars" role="img" aria-label="14-day incident volume bar chart">
+                {% for point in volume_series %}
+                <div class="volume-col" data-tooltip="{{ point.label }} · Created: {{ point.created }} · Resolved: {{ point.resolved }}">
+                    <div class="volume-pair">
+                        <div class="vbar vbar-created" style="height: {{ point.created_pct }}%;"></div>
+                        <div class="vbar vbar-resolved" style="height: {{ point.resolved_pct }}%;"></div>
+                    </div>
+                    <span class="volume-label">{% if forloop.counter == 1 or forloop.counter == 5 or forloop.counter == 10 or forloop.last %}{{ point.label }}{% endif %}</span>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title-row">
+            <div>
+                <h2 class="card-title">SLA Indicators</h2>
+                <span class="card-meta">Live health across visible tickets</span>
+            </div>
+        </div>
+        <div class="sla-ring-layout">
+            <div class="sla-ring">
+                <svg viewBox="0 0 100 100" width="112" height="112" aria-label="SLA compliance {{ sla_summary.compliance_rate }} percent">
+                    <circle cx="50" cy="50" r="40" fill="none" stroke="#e8edf2" stroke-width="11" />
+                    <circle cx="50" cy="50" r="40" fill="none"
+                        stroke="{% if sla_summary.compliance_rate >= 90 %}#216a56{% elif sla_summary.compliance_rate >= 75 %}#d97706{% else %}#dc2626{% endif %}"
+                        stroke-width="11" stroke-linecap="round" pathLength="100"
+                        stroke-dasharray="{{ sla_summary.compliance_rate }} 100"
+                        transform="rotate(-90 50 50)" />
+                </svg>
+                <div class="sla-ring-center">
+                    <strong>{{ sla_summary.compliance_rate|floatformat:0 }}%</strong>
+                    <span>Compliance</span>
+                </div>
+            </div>
+            <div class="sla-mini-list">
+                {% for item in sla_summary.items %}
+                <div class="sla-mini-row">
+                    <span class="pill {{ item.css }}">{{ item.label }}</span>
+                    <strong>{{ item.count }}</strong>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Service Distribution + Status Breakdown + Recent Activity -->
+<section class="dashboard-grid-3">
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Service Distribution</h2>
+            <span class="card-meta">Top services</span>
+        </div>
+        {% if service_distribution %}
+        <div class="dist-list">
+            {% for svc in service_distribution %}
+            <div class="dist-row">
+                <div class="dist-head">
+                    <span class="dist-name">{{ svc.name }}</span>
+                    <span class="dist-count">{{ svc.total }} ({{ svc.share_pct }}%){% if svc.breached_count %} · <strong style="color:var(--danger);">{{ svc.breached_count }} breached</strong>{% endif %}</span>
+                </div>
+                <div class="bar-track">
+                    <div class="bar-fill" style="width: {{ svc.bar_pct }}%;"></div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="card-meta">No service data yet.</p>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Status Breakdown</h2>
+            <span class="card-meta">{{ summary.total_count }} total</span>
+        </div>
+        <div class="dist-list">
+            {% for st in status_distribution %}
+            <div class="dist-row">
+                <div class="dist-head">
+                    <span class="pill status-{{ st.status }}">{{ st.label }}</span>
+                    <span class="dist-count">{{ st.count }} ({{ st.percent }}%)</span>
+                </div>
+                <div class="bar-track">
+                    <div class="bar-fill {% if st.status == 'NEW' %}info{% elif st.status == 'IN_PROGRESS' %}warn{% elif st.status == 'RESOLVED' %}{% elif st.status == 'CLOSED' %}slate{% else %}gold{% endif %}" style="width: {{ st.percent }}%;"></div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title-row">
+            <h2 class="card-title">Recent Activity</h2>
+            <span class="card-meta">Latest audit events</span>
+        </div>
+        {% if recent_activity %}
+        <div class="activity-list">
+            {% for log in recent_activity %}
+            <div class="activity-item">
+                <span class="activity-dot"></span>
+                <div>
+                    <div>
+                        <a href="{% url 'incident_detail' log.incident.pk %}" class="ticket-link">{{ log.incident.ticket_key }}</a>
+                        <strong>{{ log.field_name }}</strong>
+                        {% if log.old_value %}<span>{{ log.old_value }} →</span>{% endif %}
+                        <span>{{ log.new_value|truncatechars:42 }}</span>
+                    </div>
+                    <div class="activity-time">{{ log.actor.username|default:"System" }} · {{ log.created_at|timesince }} ago</div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="card-meta">No activity logged yet.</p>
+        {% endif %}
+    </div>
+</section>
+
+<!-- Operational Queue -->
+<section class="card" style="padding: 1.25rem 0 0;">
+    <div style="padding: 0 1.25rem;">
+        <div class="card-title-row">
+            <div>
+                <h2 class="card-title">Operational Queue</h2>
+                <span class="card-meta">Showing {{ page_obj.paginator.count }} matching incident{{ page_obj.paginator.count|pluralize }}</span>
+            </div>
+        </div>
+
+        <form method="get" class="filter-bar">
+            <input type="search" name="search" value="{{ search_filter }}" placeholder="Search ticket, title, user, or service..." data-live-search="true">
+            <select name="status" aria-label="Filter by status">
+                <option value="">All Statuses</option>
+                <option value="OPEN" {% if selected_status == 'OPEN' %}selected{% endif %}>Open Only</option>
+                {% for value, label in status_choices %}
+                <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <select name="priority" aria-label="Filter by priority">
+                <option value="">All Priorities</option>
+                {% for value, label in priority_choices %}
+                <option value="{{ value }}" {% if selected_priority == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <select name="service" aria-label="Filter by service">
+                <option value="">All Services</option>
+                {% for svc in services %}
+                <option value="{{ svc.pk }}" {% if selected_service == svc.pk|stringformat:"s" %}selected{% endif %}>{{ svc.name }}</option>
+                {% endfor %}
+            </select>
+            {% if is_staff_user %}
+            <select name="team" aria-label="Filter by support team">
+                <option value="">All Teams</option>
+                {% for team in support_teams %}
+                <option value="{{ team.pk }}" {% if selected_team == team.pk|stringformat:"s" %}selected{% endif %}>{{ team.name }}</option>
+                {% endfor %}
+            </select>
+            <select name="assignee" aria-label="Filter by assignee">
+                <option value="">Any Assignee</option>
+                <option value="me" {% if selected_assignee == 'me' %}selected{% endif %}>Assigned to me</option>
+                <option value="unassigned" {% if selected_assignee == 'unassigned' %}selected{% endif %}>Unassigned</option>
+                {% for person in filter_assignees %}
+                <option value="{{ person.pk }}" {% if selected_assignee == person.pk|stringformat:"s" %}selected{% endif %}>{{ person.username }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <select name="sla" aria-label="Filter by SLA state">
+                <option value="">All SLA</option>
+                <option value="breached" {% if selected_sla == 'breached' %}selected{% endif %}>Breached</option>
+                <option value="escalated" {% if selected_sla == 'escalated' %}selected{% endif %}>Escalated</option>
+                <option value="met" {% if selected_sla == 'met' %}selected{% endif %}>SLA Met</option>
+            </select>
+            <select name="sort" aria-label="Sort incidents">
+                {% for value, label in sort_options %}
+                <option value="{{ value }}" {% if selected_sort == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="btn">Apply</button>
+            {% if has_filters %}
+            <a href="{% url 'incident_list' %}" class="btn-secondary">Clear</a>
+            {% endif %}
+        </form>
+    </div>
+
+    <div class="table-wrap">
+        {% if incidents %}
+        <table class="responsive-table">
+            <thead>
+                <tr>
+                    <th>Ticket</th>
+                    <th>Title &amp; Service</th>
+                    <th>Status</th>
+                    <th>Priority</th>
+                    <th>SLA</th>
+                    <th>Team</th>
+                    <th>Assignee</th>
+                    <th>Created</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for incident in incidents %}
+                <tr>
+                    <td data-label="Ticket">
+                        <a class="ticket-link" href="{% url 'incident_detail' incident.pk %}">{{ incident.ticket_key }}</a>
+                        {% if incident.escalation_level > 0 %}
+                        <span class="esc-badge" title="Escalation level {{ incident.escalation_level }}">L{{ incident.escalation_level }}</span>
+                        {% endif %}
+                    </td>
+                    <td data-label="Title">
+                        <div style="font-weight:600;">{{ incident.title }}</div>
+                        <div class="card-meta">{{ incident.service.name|default:"General" }}</div>
+                    </td>
+                    <td data-label="Status"><span class="pill status-{{ incident.status }}">{{ incident.get_status_display }}</span></td>
+                    <td data-label="Priority"><span class="pill priority-{{ incident.priority }}">{{ incident.get_priority_display }}</span></td>
+                    <td data-label="SLA">
+                        <span class="pill {{ incident.sla_info.css_class }}" title="{{ incident.sla_info.resolution_display }}">{{ incident.sla_info.label }}</span>
+                        <div class="card-meta">{{ incident.sla_info.resolution_display }}</div>
+                    </td>
+                    <td data-label="Team">{{ incident.support_team.name|default:"Unassigned" }}</td>
+                    <td data-label="Assignee">{{ incident.assignee.username|default:"Unassigned" }}</td>
+                    <td data-label="Created">{{ incident.created_at|date:"M d, Y" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        {% if page_obj.paginator.num_pages > 1 %}
+        <nav class="pagination" aria-label="Pagination">
+            <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }} ({{ page_obj.paginator.count }} total)</span>
+            <div class="pagination-links">
+                {% if page_obj.has_previous %}
+                <a class="page-btn" href="?page={{ page_obj.previous_page_number }}{% if query_string %}&{{ query_string }}{% endif %}">Previous</a>
+                {% endif %}
+                <span class="page-btn current">{{ page_obj.number }}</span>
+                {% if page_obj.has_next %}
+                <a class="page-btn" href="?page={{ page_obj.next_page_number }}{% if query_string %}&{{ query_string }}{% endif %}">Next</a>
+                {% endif %}
+            </div>
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="empty-state">
+            <p>No incidents found matching your current filters.</p>
+            {% if not has_filters %}
+            <a href="{% url 'incident_create' %}" class="btn" style="margin-top:0.75rem;">Report First Incident</a>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+</section>
 {% endblock %}
