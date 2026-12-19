@@ -1,115 +1,248 @@
-# Enterprise Incident Management (IT Service Desk)
+<h1 align="center">IT Service Desk · Incident Management</h1>
 
-A production-ready Django incident-management platform built with PostgreSQL/Supabase support, role-based access control, SLA tracking and escalation rules, controlled file attachments, email notifications, and live aggregation dashboards.
+<p align="center">
+  An enterprise incident-management platform with role-based access, SLA tracking and escalation,<br>
+  live analytics, and private attachment storage. Built with Django 6 and PostgreSQL.
+</p>
 
-## Key Features
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Django" src="https://img.shields.io/badge/django-6.1-092E20?logo=django&logoColor=white">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/postgresql-17-4169E1?logo=postgresql&logoColor=white">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-47%20passing-2ea44f">
+  <img alt="Deploy" src="https://img.shields.io/badge/deploy-Render%20%2B%20Supabase-46E3B7">
+</p>
 
-- **Responsive Incident Dashboard & Queue** (`/`): Live KPI strip, 14-day created vs resolved volume bar chart, SLA health donut ring and breakdown, service distribution, status breakdown, recent activity timeline, and full search/filter/sort/paginated operational queue.
-- **Performance & SLA Analytics** (`/performance/`): PostgreSQL-aggregated dashboards (`GROUP BY`, `COUNT`, `AVG`, `TruncDate`, duration expressions) over 7/14/30/90-day windows, per-priority SLA compliance, MTTR, acknowledgment time, support-team throughput, and agent workload utilization.
-- **Teams & Workload Console** (`/teams/`): Service-based routing matrix, active team backlogs, and per-agent capacity bars.
-- **Role-Based Access Control**:
-  - **End User**: Sees and manages only their own reported incidents (public comments/attachments only; can reopen resolved tickets with a reason).
-  - **Agent**: Works assigned tickets, unassigned tickets in their team, and unrouted triage tickets; cannot view or mutate tickets owned by other teams/agents.
-  - **Team Lead**: Manages and reassigns tickets across their support team (or routes to another team) and monitors team workload.
-  - **Admin**: Full access to all incidents, performance analytics, and `/admin/` (Django Admin strictly blocks all non-`ADMIN` roles, even if `is_superuser=True`).
-- **Complete Incident Lifecycle**:
-  - Valid status transitions across `NEW`, `TRIAGED`, `IN_PROGRESS`, `PENDING_USER`, `RESOLVED`, and `CLOSED`.
-  - Requires a non-empty resolution note before resolving.
-  - Requires `RESOLVED` status before closing (direct `NEW -> CLOSED` is rejected).
-  - Supports reopening `RESOLVED` or `CLOSED` tickets with a reason and reopen counter.
-  - Plain status updates cannot resolve, close, or reopen a ticket; those always go through their dedicated actions.
-  - Auto-assignment skips agents at their `max_active_tickets` limit; if the whole team is full, the ticket waits unassigned in the team queue.
-  - Automatic ticket keys (`INC-0001`), timestamps (`created_at`, `assigned_at`, `acknowledged_at`, `resolved_at`, `closed_at`, `reopened_at`), service-based team routing, least-loaded agent assignment, and immutable `AuditLog` entries.
-- **SLA & Escalations**: Priority-based `SLAPolicy` targets, live response/resolution deadlines, `ON_TRACK` / `AT_RISK` / `BREACHED` / `MET` / `MISSED` states, idempotent `EscalationRule` engine, manual escalation with optional priority promotion, and `python manage.py check_sla_escalations`.
-- **SLA Clock**: The resolution clock pauses in `PENDING_USER` and while a ticket is resolved. A public reply from the reporter returns a pending ticket to `IN_PROGRESS`. Changing the priority of an open ticket recalculates its deadlines from its creation time, excluding paused time.
-- **Controlled Attachments**: Allowlisted extensions/MIME types + magic-byte checks (`.svg`, `.html`, `.exe`, etc. blocked), size/count limits, UUID storage outside `static/` (local disk, or a private S3-compatible bucket in production), authenticated downloads with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, and internal staff-only attachments.
-- **Email Notifications**: Plain-text + HTML emails with `NotificationLog` tracking for creation, assignment, public comments, internal comments (strictly excluding reporters), status changes, resolution, closure, reopening, and escalations.
-- **Authentication & Session Security**: Public signup creates only `END_USER` accounts requiring email activation (single-use token), resend activation (non-enumerating), inactive/suspended account handling, `ActiveUserRequiredMiddleware` immediate session revocation, password reset & change flows, confirmed email changes, database-backed sessions (`HttpOnly`, `SameSite=Lax`, `Secure` in prod), CSRF protection, HSTS, proxy SSL trust, and hardened headers.
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="Incident dashboard with KPI strip, volume chart, SLA health ring, and service distribution" width="900">
+</p>
 
-## Local Setup (SQLite fallback)
+> Screenshots show demo data generated for this README.
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Tour](#tour)
+- [Roles and permissions](#roles-and-permissions)
+- [Incident lifecycle](#incident-lifecycle)
+- [SLA and escalations](#sla-and-escalations)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Attachment storage](#attachment-storage)
+- [Deployment](#deployment)
+- [Testing and verification](#testing-and-verification)
+- [Project layout](#project-layout)
+
+## Features
+
+| | |
+|---|---|
+| **Live dashboard** | KPI strip, 14-day created-vs-resolved chart, SLA health ring, service and status breakdowns, recent activity, and a searchable, filterable, sortable queue. |
+| **SLA engine** | Priority-based response and resolution targets with `On track`, `At risk`, `Breached`, `Met` and `Missed` states. The clock pauses while the ticket waits on the user. |
+| **Escalation rules** | Idempotent rules (at-risk, response breach, resolution breach, unassigned too long) plus manual escalation with optional priority bump. |
+| **Smart routing** | Services map to support teams. New tickets go to the least-loaded agent and skip anyone at their `max_active_tickets` cap. |
+| **RBAC** | End user, agent, team lead and admin, each limited to the tickets they should see. Django Admin is admin-role only, even for superusers. |
+| **Analytics** | PostgreSQL-aggregated MTTR, acknowledgment time, per-priority compliance, team throughput and agent utilization over 7/14/30/90 days. |
+| **Secure attachments** | Extension, MIME and magic-byte checks. Files go to a private S3-compatible bucket and download only through an authenticated view. |
+| **Notifications** | HTML and plain-text emails with a `NotificationLog`. Internal notes never reach the reporter. |
+| **Audit trail** | Every status, assignment, comment and escalation is recorded in an immutable `AuditLog`. |
+| **Hardened auth** | Email activation, non-enumerating resend, confirmed email changes, instant session revocation for deactivated users, CSRF, HSTS and secure cookies. |
+
+## Tour
+
+### Operational queue
+
+Filter by status, priority, service, team, assignee or SLA state. Each row shows its live SLA countdown, and paused clocks are labelled.
+
+<p align="center">
+  <img src="docs/screenshots/queue.png" alt="Operational queue with filters and live SLA countdowns" width="900">
+</p>
+
+### Incident detail
+
+Everything for one ticket on one page: dual SLA clocks, attachments, public replies and internal notes, workflow actions, routing, escalation and the full audit trail.
+
+<p align="center">
+  <img src="docs/screenshots/incident-detail.png" alt="Incident detail page with SLA clocks, comments, workflow actions and audit trail" width="900">
+</p>
+
+### Performance and SLA analytics
+
+Aggregation runs in the database (`GROUP BY`, `COUNT`, `AVG`, `TruncDate`), so the dashboard stays fast as history grows.
+
+<p align="center">
+  <img src="docs/screenshots/performance.png" alt="Performance dashboard with volume trend, priority SLA compliance, team and agent tables" width="900">
+</p>
+
+### Teams and workload
+
+See each team's backlog and every agent's capacity, plus the service-to-team routing matrix that drives auto-assignment.
+
+<p align="center">
+  <img src="docs/screenshots/teams.png" alt="Teams and agent workload console with service routing matrix" width="900">
+</p>
+
+### Responsive and secure sign-in
+
+<table>
+  <tr>
+    <td align="center" width="62%"><img src="docs/screenshots/login.png" alt="Sign in page"></td>
+    <td align="center" width="38%"><img src="docs/screenshots/mobile.png" alt="Dashboard on a phone-sized screen"></td>
+  </tr>
+</table>
+
+## Roles and permissions
+
+| Role | Can see | Can do |
+|---|---|---|
+| **End user** | Own incidents only | Report, comment and attach publicly, reopen a resolved ticket with a reason |
+| **Agent** | Assigned tickets, unassigned tickets in their team, unrouted triage | Work, comment (incl. internal), resolve; cannot touch other teams' tickets |
+| **Team lead** | Their team's tickets and workload | Everything an agent can, plus reassign and route across teams |
+| **Admin** | All incidents and analytics | Full access, including `/admin/` |
+
+## Incident lifecycle
+
+```text
+NEW ──▶ TRIAGED ──▶ IN_PROGRESS ◀──▶ PENDING_USER      (status updates)
+ └─────────────────────▲                                 NEW can skip TRIAGED
+
+TRIAGED / IN_PROGRESS / PENDING_USER ──▶ RESOLVED        (Resolve action, note required)
+RESOLVED ──▶ CLOSED                                      (Close action)
+RESOLVED / CLOSED ──▶ reopened                           (Reopen action, reason required)
+```
+
+- Resolving requires a non-empty resolution note.
+- Closing requires `RESOLVED` first, so `NEW → CLOSED` is rejected.
+- Plain status updates can't resolve, close or reopen. Those go through their own actions.
+- Reopening records a reason and bumps a reopen counter.
+- Tickets get keys like `INC-0042` and timestamps for assignment, acknowledgment, resolution, closure and reopening.
+
+## SLA and escalations
+
+Default targets, editable in Django Admin:
+
+| Priority | Response | Resolution |
+|---|---|---|
+| Critical | 15 min | 4 h |
+| High | 1 h | 8 h |
+| Medium | 4 h | 24 h |
+| Low | 8 h | 72 h |
+
+- The resolution clock **pauses** in `PENDING_USER` and while a ticket is resolved. A reply from the reporter returns the ticket to `IN_PROGRESS`.
+- Changing the priority of an open ticket recalculates deadlines from its creation time, excluding paused time.
+- Escalation rules run via `python manage.py check_sla_escalations` and are safe to run repeatedly. A GitHub Actions workflow (`.github/workflows/sla-escalations.yml`) runs it every 15 minutes and can be triggered manually with a dry-run option.
+
+## Quick start
+
+Requires Python 3.12+. With no configuration the app uses SQLite.
 
 ```bash
+git clone https://github.com/krishna-dev89/incident-management.git
+cd incident-management
+
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt   # requirements.txt is enough if you won't run the tests
+pip install -r requirements-dev.txt   # requirements.txt is enough if you won't run tests
 
 python manage.py migrate
-python manage.py seed_service_desk
-python manage.py runserver
+python manage.py seed_service_desk    # teams, services, SLA policies, escalation rules
 ```
 
-## Local PostgreSQL Setup
+Create your first admin. `createsuperuser` makes an `END_USER` by default, so promote it to the `ADMIN` role afterwards:
 
 ```bash
-podman run -d --replace --name incident-postgres \
-  -e POSTGRES_DB=incident_management \
-  -e POSTGRES_USER=incident_app \
-  -e POSTGRES_PASSWORD=incident_app_password \
-  -p 5432:5432 \
-  -v incident_postgres_data:/var/lib/postgresql/data \
-  docker.io/library/postgres:17-alpine
+python manage.py createsuperuser
+python manage.py shell -c "from accounts.models import User; u = User.objects.get(username='YOUR_USERNAME'); u.role = 'ADMIN'; u.save()"
 
-export DB_ENGINE=postgresql
-export POSTGRES_DB=incident_management
-export POSTGRES_USER=incident_app
-export POSTGRES_PASSWORD=incident_app_password
-export DB_HOST=127.0.0.1
-export DB_PORT=5432
-
-python manage.py migrate
-python manage.py seed_service_desk
 python manage.py runserver
 ```
 
-## Attachment Storage (required in production)
+Open <http://127.0.0.1:8000>, sign in, then create agents and team leads in `/admin/` and assign them to a support team.
 
-By default, attachments are saved under `private_media/` on local disk. Render's filesystem is wiped on every restart and deploy, so **production must use a bucket** or uploaded files will disappear. `python manage.py check --deploy` warns (`incidents.W001`) while local disk is in use.
+Emails print to the console until `EMAIL_HOST` is set.
 
-Any private S3-compatible bucket works. For Supabase Storage:
+### Using PostgreSQL locally
 
-1. In the Supabase dashboard, open **Storage** and create a **private** bucket (e.g. `incident-attachments`).
-2. Open **Storage → Settings → S3 Connection**. Note the endpoint (`https://<project-ref>.storage.supabase.co/storage/v1/s3`) and region, and create an access key pair.
-3. Set these on Render (or in `.env`):
+```bash
+docker compose up -d        # or: podman compose up -d
+
+export DB_ENGINE=postgresql
+export POSTGRES_DB=incident_management POSTGRES_USER=incident_app
+export POSTGRES_PASSWORD=incident_app_password DB_HOST=127.0.0.1 DB_PORT=5432
+
+python manage.py migrate && python manage.py seed_service_desk
+```
+
+## Configuration
+
+Copy `.env.example` and adjust. The important settings:
+
+| Variable | Purpose |
+|---|---|
+| `DJANGO_SECRET_KEY` | Required in production. |
+| `DJANGO_DEBUG` | `false` in production. |
+| `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS` | Your domain(s). |
+| `DATABASE_URL` | Hosted PostgreSQL such as Supabase. The pooler on port `6543` is detected and configured automatically. |
+| `REQUIRE_ACCOUNT_ACTIVATION` | Require email activation on signup (default `true`). |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` | SMTP for activation, reset and incident emails. |
+| `MAX_ATTACHMENT_SIZE_MB`, `MAX_ATTACHMENTS_PER_INCIDENT` | Upload limits (default 5 MB and 10). |
+| `ATTACHMENT_S3_*` | Private bucket for attachments, see below. |
+
+## Attachment storage
+
+Locally, attachments are saved under `private_media/`. **In production use a bucket.** Render's filesystem is wiped on every deploy, and `python manage.py check --deploy` warns (`incidents.W001`) while local disk is in use.
+
+Any private S3-compatible bucket works (Supabase Storage, AWS S3, Cloudflare R2, MinIO). For Supabase:
+
+1. Create a **private** bucket in **Storage**, for example `incident-attachments`.
+2. Under **Storage → Settings → S3 Connection**, note the endpoint and region and create an access key pair.
+3. Set the variables:
 
 | Variable | Value |
 |---|---|
-| `ATTACHMENT_S3_BUCKET` | bucket name |
-| `ATTACHMENT_S3_ENDPOINT_URL` | the S3 endpoint from step 2 |
-| `ATTACHMENT_S3_REGION` | the region from step 2 |
-| `ATTACHMENT_S3_ACCESS_KEY_ID` / `ATTACHMENT_S3_SECRET_ACCESS_KEY` | the key pair from step 2 |
+| `ATTACHMENT_S3_BUCKET` | Bucket name |
+| `ATTACHMENT_S3_ENDPOINT_URL` | `https://<project-ref>.storage.supabase.co/storage/v1/s3` |
+| `ATTACHMENT_S3_REGION` | Region from step 2 |
+| `ATTACHMENT_S3_ACCESS_KEY_ID` / `ATTACHMENT_S3_SECRET_ACCESS_KEY` | Key pair from step 2 |
 
-The app refuses to start if a bucket is set without both keys. Files are never reachable by URL: they are streamed through the authenticated download view, which keeps the per-incident and internal-attachment permission checks. Switching storage does not move existing files; ones already in `private_media/` stay there and become unreachable once a bucket is configured.
+The app refuses to start if a bucket is set without both keys. Files are never reachable by URL. They stream through the authenticated download view, which keeps the per-incident and internal-attachment permission checks and sends `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
 
-## Production Deployment (Supabase PostgreSQL + Render)
+> Switching storage does not migrate existing files. Files already in `private_media/` become unreachable once a bucket is configured.
 
-Configured via `render.yaml` and `Procfile`:
+Blocked on purpose: `.svg`, `.html`, `.exe` and anything whose magic bytes don't match its extension.
 
-- **Build command**: `pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate && python manage.py seed_service_desk`
-- **Start command**: `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60 --access-logfile - --error-logfile -`
-- **Health check**: `/healthz/` (verifies database connectivity with `SELECT 1`, returns JSON 200/503, and is exempt from HTTPS redirects).
+## Deployment
 
-Required Render environment variables:
+`render.yaml` and `Procfile` configure a Render web service backed by Supabase PostgreSQL.
 
-- `DATABASE_URL` — Supabase PostgreSQL connection string (SSL and PgBouncer pooler `DISABLE_SERVER_SIDE_CURSORS=True` / `CONN_MAX_AGE=0` auto-configured on port `6543` / `pooler.supabase.com`).
-- `DJANGO_SECRET_KEY` — auto-generated by `render.yaml`.
-- `DJANGO_DEBUG=false`
-- `DJANGO_ALLOWED_HOSTS` — your custom domain(s) (`RENDER_EXTERNAL_HOSTNAME` is added automatically).
-- `DJANGO_CSRF_TRUSTED_ORIGINS` — e.g. `https://your-service.onrender.com` (`RENDER_EXTERNAL_HOSTNAME` is added automatically).
-- `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` — SMTP credentials for activation, password reset, and incident emails.
+- **Build:** `pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate && python manage.py seed_service_desk`
+- **Start:** `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60`
+- **Health check:** `/healthz/` runs `SELECT 1` and returns JSON `200` or `503`. It is exempt from HTTPS redirects.
 
-Optional scheduled Render Cron Job for automatic SLA breach checks and escalation rules:
+Set `DATABASE_URL`, `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, the SMTP variables and the `ATTACHMENT_S3_*` variables in the Render dashboard. `DJANGO_SECRET_KEY` is generated for you.
+
+For automatic SLA checks, use the included GitHub Actions workflow (add a `DATABASE_URL` repository secret) or a Render Cron Job running `python manage.py check_sla_escalations`.
+
+## Testing and verification
 
 ```bash
-python manage.py check_sla_escalations
+python manage.py test                              # 47 tests
+python manage.py check
+python manage.py check --deploy                    # reports incidents.W001 until a bucket is set
+python manage.py makemigrations --check --dry-run
+python manage.py check_sla_escalations --dry-run   # preview escalations without saving or emailing
 ```
 
-## Verification Commands
+Storage tests run against a mocked S3 bucket (`moto`), so no cloud credentials are needed.
 
-```bash
-python manage.py makemigrations --check --dry-run
-python manage.py check
-python manage.py check --deploy   # also reports incidents.W001 until a bucket is configured
-python manage.py test
-python manage.py collectstatic --noinput
-python manage.py check_sla_escalations --dry-run
+## Project layout
+
+```text
+accounts/    custom user model, roles, support teams, signup, activation, email change
+incidents/   models, lifecycle service layer, SLA engine, permissions, analytics, notifications, attachments
+config/      settings, URLs, admin site, S3 storage backend
+templates/   server-rendered UI and email templates
+static/      CSS and JS (no build step)
 ```
